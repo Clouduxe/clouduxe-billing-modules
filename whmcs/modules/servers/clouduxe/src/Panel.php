@@ -20,6 +20,13 @@ interface Panel
     public function servicesOnServer(int $serverId): array;
 
     /**
+     * The client's other active WHMCS services that use this module (never another client's).
+     *
+     * @return list<int>
+     */
+    public function clientServiceIds(int $clientId, int $excludeServiceId): array;
+
+    /**
      * Writes one entry to WHMCS's module log. $request and $response are already scrubbed; $secrets are strings WHMCS
      * must mask wherever they appear.
      *

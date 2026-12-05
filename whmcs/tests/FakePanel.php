@@ -45,6 +45,14 @@ final class FakePanel implements Panel
         return $this->onServer;
     }
 
+    /** @var array<int, list<int>> client id => that client's services using the module */
+    public array $clientServices = [];
+
+    public function clientServiceIds(int $clientId, int $excludeServiceId): array
+    {
+        return array_values(array_filter($this->clientServices[$clientId] ?? [], static fn (int $id): bool => $id !== $excludeServiceId));
+    }
+
     public function log(string $action, array $request, string $response, array $secrets): void
     {
         $this->logs[] = ['action' => $action, 'request' => $request, 'response' => $response, 'secrets' => $secrets];

@@ -92,15 +92,68 @@ final class ModuleTest extends TestCase
         $this->assertSame('srv18342.servers.example.net', $spec->hostname, 'a single-label name falls back to the hostname domain');
     }
 
-    public function testProxySpecTakesProfilePortsAndOrigin(): void
+    private const OWN_VPS = '11111111-1111-4111-8111-111111111111';
+    private const OTHER_VPS = '22222222-2222-4222-8222-222222222222';
+
+    /** Client 77 owns WHMCS service 500 (203.0.113.10); client 88 owns WHMCS service 600 (198.51.100.99). */
+    private function proxySetup(): FakeGateway
     {
-        $p = $this->params(['configoption1' => 'proxy-game', 'configoption2' => '', 'configoption5' => 'game', 'configoption6' => 'udp:27015-27030', 'customfields' => ['Origin IP' => '198.51.100.7', 'Origin Port' => '27015']]);
-        $item = $this->module(new FakeGateway())->spec($p)->toOrderItem($this->ref());
+        $own = new PanelRef('whmcs', self::INSTALL, 500, 77);
+        $other = new PanelRef('whmcs', self::INSTALL, 600, 88);
+        $this->store->put($own, new LinkState(null, self::OWN_VPS));
+        $this->store->put($other, new LinkState(null, self::OTHER_VPS));
+        $this->panel->clientServices = [77 => [500, 18342], 88 => [600]];
+        $services = [
+            self::OWN_VPS => Fixtures::service(['id' => self::OWN_VPS, 'server' => ['ipv4' => ['203.0.113.10']] + Fixtures::service()['server']], $own),
+            self::OTHER_VPS => Fixtures::service(['id' => self::OTHER_VPS, 'server' => ['ipv4' => ['198.51.100.99']] + Fixtures::service()['server']], $other),
+        ];
+        return new FakeGateway([
+            'getService' => fn (string $id): array => $services[$id],
+            'listServicesByReference' => [],
+            'listOrdersByReference' => [],
+            'createOrder' => Fixtures::order('paid', null, $this->ref()),
+        ]);
+    }
+
+    private function proxyParams(string $ip, string $port = '27015'): array
+    {
+        return $this->params(['configoption1' => 'proxy-game', 'configoption2' => '', 'configoption5' => 'game', 'configoption6' => 'udp:27015-27030', 'customfields' => ['Origin IP' => $ip, 'Origin Port' => $port]]);
+    }
+
+    public function testProxyOriginFromTheClientsOwnServerIsAccepted(): void
+    {
+        $api = $this->proxySetup();
+        $item = $this->module($api)->spec($this->proxyParams('203.0.113.10'))->toOrderItem($this->ref());
         $this->assertSame('game', $item['profile']);
         $this->assertSame([['protocol' => 'udp', 'portStart' => 27015, 'portEnd' => 27030]], $item['ports']);
-        $this->assertSame(['ip' => '198.51.100.7', 'port' => 27015], $item['origin']);
+        $this->assertSame(['ip' => '203.0.113.10', 'port' => 27015], $item['origin']);
         $this->assertArrayNotHasKey('hostname', $item);
         $this->assertArrayNotHasKey('imageId', $item);
+    }
+
+    public function testProxyOriginFromAnotherClientsServerIsRefusedAndNothingIsOrdered(): void
+    {
+        $api = $this->proxySetup();
+        $answer = $this->module($api)->create($this->proxyParams('198.51.100.99'));
+        $this->assertStringContainsString('not an address of an active server this customer has', $answer);
+        $this->assertSame([], $api->callsTo('createOrder'));
+        $read = array_map(static fn (array $c): string => $c['args'][0], $api->callsTo('getService'));
+        $this->assertNotContains(self::OTHER_VPS, $read, 'another client\'s service is never even read');
+    }
+
+    public function testProxyOriginOutsideTheAccountOrWithoutAPortIsRefused(): void
+    {
+        $api = $this->proxySetup();
+        $this->assertStringContainsString('not an address', $this->module($api)->create($this->proxyParams('8.8.8.8')));
+        $this->assertStringContainsString('port', $this->module($api)->create($this->proxyParams('203.0.113.10', '')));
+        $this->assertSame([], $api->callsTo('createOrder'));
+    }
+
+    public function testProxyOrderWithTheClientsOwnOriginIsPlaced(): void
+    {
+        $api = $this->proxySetup();
+        $this->assertSame('success', $this->module($api)->create($this->proxyParams('203.0.113.10')));
+        $this->assertSame(['ip' => '203.0.113.10', 'port' => 27015], $api->callsTo('createOrder')[0]['args'][0]['items'][0]['origin']);
     }
 
     public function testCreateAnswersSuccessAndLogsNoSecrets(): void

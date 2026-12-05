@@ -309,23 +309,26 @@ final class Module
         $cycle = BillingCycle::resolve((string) ($params[self::OPT_CYCLE] ?? 'match'), $this->panel->billingCycle((int) $serviceId));
         $label = 'WHMCS service ' . $serviceId;
         if (self::isProxy($params)) {
+            // The origin comes from custom fields the customer fills in, so it is checked to be one of this same
+            // client's own active Clouduxe servers in this WHMCS before it is ever sent.
             $custom = is_array($params['customfields'] ?? null) ? $params['customfields'] : [];
-            $ip = trim((string) self::field($custom, ['origin ip', 'origin']));
-            $port = trim((string) self::field($custom, ['origin port']));
-            $origin = [];
-            if ($ip !== '') {
-                $origin['ip'] = $ip;
-                if ($port !== '' && ctype_digit($port)) {
-                    $origin['port'] = (int) $port;
-                }
+            $clientId = (int) ($params['userid'] ?? 0);
+            $own = [];
+            foreach ($this->panel->clientServiceIds($clientId, (int) $serviceId) as $id) {
+                $own[] = new PanelRef(self::PANEL, $this->installId, $id, $clientId);
             }
+            $origin = $this->manager->ownOrigin(
+                $own,
+                (string) self::field($custom, ['origin ip', 'origin']),
+                (string) self::field($custom, ['origin port']),
+            );
             return new OrderSpec(
                 planId: self::planId($params),
                 billingCycleMonths: $cycle,
                 label: $label,
                 profile: trim((string) $params[self::OPT_PROFILE]),
                 ports: OrderSpec::parsePorts((string) ($params[self::OPT_PORTS] ?? '')),
-                origin: $origin === [] ? null : $origin,
+                origin: $origin,
             );
         }
         $custom = is_array($params['customfields'] ?? null) ? $params['customfields'] : [];

@@ -30,6 +30,11 @@ final class WhmcsRuntime implements Panel
         return WhmcsStorage::servicesOnServer($serverId);
     }
 
+    public function clientServiceIds(int $clientId, int $excludeServiceId): array
+    {
+        return WhmcsStorage::clientServiceIds($clientId, $excludeServiceId);
+    }
+
     public function log(string $action, array $request, string $response, array $secrets): void
     {
         if (function_exists('logModuleCall')) {

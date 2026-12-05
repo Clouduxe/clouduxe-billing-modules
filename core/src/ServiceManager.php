@@ -367,6 +367,56 @@ final class ServiceManager
     }
 
     /**
+     * The origin for a proxy order, checked to belong to the same panel customer. A customer types the origin in, so
+     * it is never trusted: the address must be a current IPv4 address of an active server this module set up for
+     * that same customer, read live from Clouduxe (never from a field the panel stores or the customer edits).
+     *
+     * Clouduxe itself refuses any origin outside your Clouduxe account (origin_invalid), but every server on your
+     * account passes that check, including other customers' servers: keeping one customer from protecting, or
+     * pointing traffic at, another customer's server is this check's job.
+     *
+     * @param list<PanelRef> $ownServices the customer's other services in this panel that use this module
+     * @return array{ip: string, port: int}
+     * @throws ModuleException when the address or port is not valid, or the address is not the customer's own
+     */
+    public function ownOrigin(array $ownServices, string $ip, string|int|null $port): array
+    {
+        $ip = trim($ip);
+        $port = is_int($port) ? (string) $port : trim((string) $port);
+        if ($ip === '' || filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) === false) {
+            throw ModuleException::refused('The proxy origin is not a valid IPv4 address.', self::ORIGIN_CUSTOMER, 'origin_invalid');
+        }
+        if (!ctype_digit($port) || (int) $port < 1 || (int) $port > 65535) {
+            throw ModuleException::refused('The proxy origin needs a port from 1 to 65535.', 'Enter the port of your server that the proxy should protect (1 to 65535).', 'origin_invalid');
+        }
+        foreach ($ownServices as $ref) {
+            if (!$ref instanceof PanelRef) {
+                continue;
+            }
+            $state = $this->store->load($ref);
+            if ($state->serviceId === null) {
+                continue;
+            }
+            $serviceId = $state->serviceId;
+            $service = $this->read(fn (): array => $this->api->getService($serviceId));
+            $server = is_array($service['server'] ?? null) ? $service['server'] : null;
+            if ($server === null || ($service['status'] ?? null) !== 'active' || !$ref->matches(is_array($service['metadata'] ?? null) ? $service['metadata'] : [])) {
+                continue;
+            }
+            if (in_array($ip, is_array($server['ipv4'] ?? null) ? $server['ipv4'] : [], true)) {
+                return ['ip' => $ip, 'port' => (int) $port];
+            }
+        }
+        throw ModuleException::refused(
+            'Refused: the proxy origin ' . $ip . ' is not an address of an active server this customer has with you through this module.',
+            self::ORIGIN_CUSTOMER,
+            'origin_not_yours',
+        );
+    }
+
+    private const ORIGIN_CUSTOMER = 'The origin must be the IP address of one of your own active servers with us.';
+
+    /**
      * Checks the token: it must answer, and hold every scope in REQUIRED_SCOPES.
      *
      * @throws ModuleException naming what is wrong

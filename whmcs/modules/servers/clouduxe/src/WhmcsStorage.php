@@ -118,6 +118,30 @@ final class WhmcsStorage implements LinkStore
     }
 
     /**
+     * The client's other active services whose product uses this module.
+     *
+     * @return list<int>
+     */
+    public static function clientServiceIds(int $clientId, int $excludeServiceId): array
+    {
+        if ($clientId <= 0) {
+            return [];
+        }
+        $ids = Capsule::table('tblhosting')
+            ->join('tblproducts', 'tblproducts.id', '=', 'tblhosting.packageid')
+            ->where('tblhosting.userid', $clientId)
+            ->where('tblhosting.domainstatus', 'Active')
+            ->where('tblproducts.servertype', 'clouduxe')
+            ->where('tblhosting.id', '!=', $excludeServiceId)
+            ->pluck('tblhosting.id');
+        $out = [];
+        foreach ($ids as $id) {
+            $out[] = (int) $id;
+        }
+        return $out;
+    }
+
+    /**
      * The services on one WHMCS server that may hold a Clouduxe service.
      *
      * @return list<array{id: int, userid: int}>

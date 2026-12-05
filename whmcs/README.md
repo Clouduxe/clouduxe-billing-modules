@@ -87,8 +87,13 @@ Add configurable options to the product, using WHMCS's `value|Display name` form
 
 Set **Proxy profile** and **Proxy ports** (such as `tcp:25565, udp:27015-27030`, at most 15 ranges) on the product,
 and add two custom fields your customer fills in at order: **Origin IP** and **Origin Port**, the server to protect.
-The origin must be one of your own Clouduxe servers. A proxy has no power state, so suspending it in WHMCS marks it
-suspended but traffic keeps being protected until you terminate it.
+
+The origin must be the IPv4 address of an active server the same customer already has with you through this module.
+The module checks this against Clouduxe before ordering and refuses anything else, so a customer can never protect,
+or point traffic at, another customer's server. Clouduxe also refuses any address outside your Clouduxe account.
+
+A proxy has no power state, so suspending it in WHMCS marks it suspended but traffic keeps being protected until you
+terminate it.
 
 ## How things behave
 

@@ -7,10 +7,15 @@
 #   <sdk-dir>  the Clouduxe PHP SDK (a checkout, or vendor/clouduxe/clouduxe-php); it holds src/Clouduxe.php
 #   panel      whmcs, blesta or paymenter; all of them when left out
 #
-# dist/<panel> must not exist yet: move an old build away first, so no stale file is ever shipped.
+# dist/<panel> must not exist yet: move an old build away first, so no stale file is ever shipped. CX_DIST sets
+# another output folder.
+#
+# The SDK's comments carry internal tracker ids (such as "P11.19 review M1"). They are stripped from the copies, and
+# the build fails if any id is left anywhere in the bundled code.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
+dist="${CX_DIST:-$root/dist}"
 sdk="${1:-}"
 if [ -z "$sdk" ] || [ ! -f "$sdk/src/Clouduxe.php" ]; then
     echo "Usage: bin/bundle.sh <sdk-dir> [panel ...]  (the SDK directory holds src/Clouduxe.php)" >&2
@@ -42,7 +47,25 @@ top_dir() {
     esac
 }
 
-mkdir -p "$root/dist"
+# What an internal tracker id looks like: a plan row (P11.19) or a review finding (review M1, Review N9).
+tracker_ids='P[0-9]+\.[0-9]+|[Rr]eview [BMNS][0-9]+'
+
+# Strips tracker ids from the comments of the PHP files under $1, writing each changed file through a temp file.
+strip_tracker_ids() {
+    local f
+    while IFS= read -r f; do
+        sed -E \
+            -e 's/ ?\((P[0-9]+\.[0-9]+ )?([A-Za-z]+ )?[Rr]eview[^)]*\)//g' \
+            -e 's/(P[0-9]+\.[0-9]+ )?([a-z]+ )?[Rr]eview [BMNS][0-9]+( \(P[0-9]+\.[0-9]+\))?: //g' \
+            "$f" > "$f.cxtmp"
+        mv "$f.cxtmp" "$f"
+        if command -v php > /dev/null 2>&1; then
+            php -l "$f" > /dev/null || { echo "Stripping tracker ids broke $f" >&2; exit 1; }
+        fi
+    done < <(grep -rlE "$tracker_ids" "$1" --include='*.php' || true)
+}
+
+mkdir -p "$dist"
 for panel in "${panels[@]}"; do
     rel="$(module_dir "$panel")" || { echo "Unknown panel: $panel" >&2; exit 1; }
     top="$(top_dir "$panel")"
@@ -50,9 +73,9 @@ for panel in "${panels[@]}"; do
         echo "Skipping $panel: $panel/$rel does not exist yet." >&2
         continue
     fi
-    out="$root/dist/$panel"
-    if [ -e "$out" ] || [ -e "$root/dist/clouduxe-$panel.zip" ]; then
-        echo "dist/$panel or its zip already exists: move it away first." >&2
+    out="$dist/$panel"
+    if [ -e "$out" ] || [ -e "$dist/clouduxe-$panel.zip" ]; then
+        echo "$out or its zip already exists: move it away first." >&2
         exit 1
     fi
     mkdir -p "$out"
@@ -62,6 +85,12 @@ for panel in "${panels[@]}"; do
     cp -R "$root/core/src/." "$lib/core/"
     cp -R "$sdk/src/." "$lib/sdk/"
     [ -f "$sdk/LICENSE" ] && cp "$sdk/LICENSE" "$lib/sdk/LICENSE"
+    strip_tracker_ids "$lib/sdk"
+    # The gate: no tracker id may be left anywhere in what ships.
+    if grep -rnE "$tracker_ids" "$out"; then
+        echo "Internal tracker ids are left in $out (listed above): the bundle is not built." >&2
+        exit 1
+    fi
     (cd "$out" && zip -qr "../clouduxe-$panel.zip" "$top")
-    echo "Built dist/$panel and dist/clouduxe-$panel.zip"
+    echo "Built $out and $dist/clouduxe-$panel.zip"
 done

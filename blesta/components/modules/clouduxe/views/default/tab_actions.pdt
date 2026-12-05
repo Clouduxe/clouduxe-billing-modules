@@ -1,0 +1,50 @@
+<?php /** @var View $this **/ ?>
+<?php if (!empty($cx['message'])) { ?>
+<div class="alert alert-secondary"><?php echo $this->Html->safe($cx['message']); ?></div>
+<?php } ?>
+
+<?php if (!empty($cx['fields'])) { ?>
+<h6 class="form-section-header"><?php $this->_('Clouduxe.tab.details'); ?></h6>
+<table class="table table-sm">
+    <tbody>
+        <?php foreach ($cx['fields'] as $label => $value) { ?>
+        <tr>
+            <th class="w-25"><?php echo $this->Html->safe($label); ?></th>
+            <td><?php echo $this->Html->safe($value); ?></td>
+        </tr>
+        <?php } ?>
+        <?php if (!empty($cx['usage'])) { ?>
+        <tr>
+            <th class="w-25"><?php $this->_('Clouduxe.tab.usage'); ?></th>
+            <td><?php echo $this->Html->safe($this->_('Clouduxe.tab.usage_value', true, $cx['usage']['used'] ?? '', $cx['usage']['allowance'] ?? '', $cx['usage']['periodEnd'] ?? '')); ?></td>
+        </tr>
+        <?php } ?>
+    </tbody>
+</table>
+<?php } ?>
+
+<h6 class="form-section-header"><?php $this->_('Clouduxe.tab.actions'); ?></h6>
+<div class="d-flex flex-wrap gap-2">
+    <?php
+    $actions = [
+        'boot' => ['bi bi-play-fill', 'btn-outline-success', !empty($cx['canPower'])],
+        'restart' => ['bi bi-arrow-clockwise', 'btn-outline-secondary', !empty($cx['canPower'])],
+        'shutdown' => ['bi bi-stop-fill', 'btn-outline-secondary', !empty($cx['canPower'])],
+        'poweroff' => ['bi bi-power', 'btn-outline-danger', !empty($cx['canPower'])],
+        'reinstall' => ['bi bi-arrow-repeat', 'btn-outline-danger', !empty($cx['canRebuild'])],
+        'reset_password' => ['bi bi-key', 'btn-outline-secondary', !empty($cx['canRebuild'])],
+        'refresh' => ['bi bi-arrow-counterclockwise', 'btn-outline-secondary', true],
+    ];
+    foreach ($actions as $action => [$icon, $class, $enabled]) {
+        $this->Form->create(null, ['class' => 'd-inline disable-on-submit']);
+        $this->Form->fieldHidden('action', $action);
+        ?>
+        <button type="submit" class="btn btn-sm <?php echo $this->Html->safe($class); ?>"<?php echo $enabled ? '' : ' disabled="disabled"'; ?>>
+            <i class="<?php echo $this->Html->safe($icon); ?> me-1"></i><?php $this->_('Clouduxe.action.' . $action); ?>
+        </button>
+        <?php
+        $this->Form->end();
+    }
+    ?>
+</div>
+<p class="form-text mt-2 mb-0"><?php $this->_('Clouduxe.action.reset_password_note'); ?></p>

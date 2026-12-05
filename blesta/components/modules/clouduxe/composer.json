@@ -1,0 +1,11 @@
+{
+    "name": "clouduxe/blesta-module",
+    "description": "Clouduxe provisioning module for Blesta: sell Clouduxe VPS, Dedicated servers and DDoS-protected proxies to your customers.",
+    "type": "blesta-module",
+    "license": "MIT",
+    "require": {
+        "php": ">=8.2",
+        "ext-curl": "*",
+        "ext-json": "*"
+    }
+}

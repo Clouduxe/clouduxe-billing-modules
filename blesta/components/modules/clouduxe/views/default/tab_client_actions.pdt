@@ -1,0 +1,88 @@
+<?php /** @var View $this **/ ?>
+<?php if (!empty($cx['message'])) { ?>
+<div class="alert alert-light"><?php echo $this->Html->safe($cx['message']); ?></div>
+<?php } elseif (empty($cx['ready'])) { ?>
+<div class="alert alert-light"><?php $this->_('Clouduxe.service_info.not_ready'); ?></div>
+<?php } ?>
+
+<?php if (!empty($cx['fields'])) { ?>
+<h4><?php $this->_('Clouduxe.tab.details'); ?></h4>
+<div class="table-responsive">
+    <table class="table table-curved table-striped">
+        <tbody>
+            <?php foreach ($cx['fields'] as $label => $value) { ?>
+            <tr>
+                <td><strong><?php echo $this->Html->safe($label); ?></strong></td>
+                <td><?php echo $this->Html->safe($value); ?></td>
+            </tr>
+            <?php } ?>
+            <?php if (!empty($cx['usage'])) { ?>
+            <tr>
+                <td><strong><?php $this->_('Clouduxe.tab.usage'); ?></strong></td>
+                <td><?php echo $this->Html->safe($this->_('Clouduxe.tab.usage_value', true, $cx['usage']['used'] ?? '', $cx['usage']['allowance'] ?? '', $cx['usage']['periodEnd'] ?? '')); ?></td>
+            </tr>
+            <?php } ?>
+        </tbody>
+    </table>
+</div>
+<?php } ?>
+
+<?php if (!empty($cx['canPower'])) { ?>
+<h4><?php $this->_('Clouduxe.tab.actions'); ?></h4>
+<div class="row options">
+    <?php
+    $actions = [
+        'restart' => ['fas fa-sync-alt', 'btn-success'],
+        'boot' => ['fas fa-play', 'btn-light'],
+        'shutdown' => ['fas fa-stop', 'btn-light'],
+        'poweroff' => ['fas fa-power-off', 'btn-danger'],
+    ];
+    foreach ($actions as $action => [$icon, $class]) {
+        ?>
+    <div class="col-md-3 mb-2">
+        <?php
+        $this->Form->create();
+        $this->Form->fieldHidden('action', $action);
+        ?>
+        <button type="submit" class="btn btn-block <?php echo $this->Html->safe($class); ?>">
+            <i class="<?php echo $this->Html->safe($icon); ?>"></i> <?php $this->_('Clouduxe.action.' . $action); ?>
+        </button>
+        <?php $this->Form->end(); ?>
+    </div>
+    <?php } ?>
+</div>
+<?php } ?>
+
+<?php if (!empty($cx['canRebuild'])) { ?>
+<hr>
+<div class="row">
+    <?php if (!empty($cx['images'])) { ?>
+    <div class="col-md-6">
+        <?php
+        $this->Form->create();
+        $this->Form->fieldHidden('action', 'reinstall');
+        ?>
+        <div class="form-group">
+            <label for="clouduxe_image"><?php $this->_('Clouduxe.action.reinstall_image'); ?></label>
+            <?php $this->Form->fieldSelect('image', $cx['images'], null, ['id' => 'clouduxe_image', 'class' => 'form-control']); ?>
+            <small class="form-text text-muted"><?php $this->_('Clouduxe.action.reinstall_warning'); ?></small>
+        </div>
+        <button type="submit" class="btn btn-danger">
+            <i class="fas fa-download"></i> <?php $this->_('Clouduxe.action.reinstall_client'); ?>
+        </button>
+        <?php $this->Form->end(); ?>
+    </div>
+    <?php } ?>
+    <div class="col-md-6">
+        <?php
+        $this->Form->create();
+        $this->Form->fieldHidden('action', 'reset_password');
+        ?>
+        <p><?php $this->_('Clouduxe.action.reset_password_note'); ?></p>
+        <button type="submit" class="btn btn-light">
+            <i class="fas fa-key"></i> <?php $this->_('Clouduxe.action.reset_password'); ?>
+        </button>
+        <?php $this->Form->end(); ?>
+    </div>
+</div>
+<?php } ?>

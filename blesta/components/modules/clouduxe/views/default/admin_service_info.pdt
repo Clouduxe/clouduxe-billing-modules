@@ -1,0 +1,16 @@
+<?php /** @var View $this **/ ?>
+<?php if (!empty($cx['message'])) { ?>
+<div class="alert alert-secondary mb-0"><?php echo $this->Html->safe($cx['message']); ?></div>
+<?php } ?>
+<?php if (!empty($cx['fields'])) { ?>
+<table class="table table-sm mb-0">
+    <tbody>
+        <?php foreach ($cx['fields'] as $label => $value) { ?>
+        <tr>
+            <th class="w-25"><?php echo $this->Html->safe($label); ?></th>
+            <td><?php echo $this->Html->safe($value); ?></td>
+        </tr>
+        <?php } ?>
+    </tbody>
+</table>
+<?php } ?>

@@ -1,0 +1,33 @@
+{
+    "version": "1.0.0",
+    "name": "Clouduxe.name",
+    "description": "Clouduxe.description",
+    "authors": [
+        {
+            "name": "Clouduxe",
+            "url": "https://clouduxe.com"
+        }
+    ],
+    "service": {
+        "name_key": "clouduxe_hostname"
+    },
+    "package": {
+        "name_key": "plan"
+    },
+    "module": {
+        "row": "Clouduxe.module_row",
+        "rows": "Clouduxe.module_row_plural",
+        "group": "Clouduxe.module_group",
+        "row_key": "account_name"
+    },
+    "email_tags": {
+        "module": ["account_name"],
+        "package": ["plan"],
+        "service": ["clouduxe_hostname"]
+    },
+    "logo": {
+        "light": "views/default/images/logo.svg",
+        "dark": "views/default/images/logo-dark.svg"
+    },
+    "icon": "bi-hdd-network"
+}

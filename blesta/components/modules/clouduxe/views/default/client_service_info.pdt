@@ -1,0 +1,20 @@
+<?php /** @var View $this **/ ?>
+<?php if (!empty($cx['message'])) { ?>
+<div class="alert alert-light mb-0"><?php echo $this->Html->safe($cx['message']); ?></div>
+<?php } elseif (empty($cx['ready'])) { ?>
+<div class="alert alert-light mb-0"><?php $this->_('Clouduxe.service_info.not_ready'); ?></div>
+<?php } ?>
+<?php if (!empty($cx['fields'])) { ?>
+<div class="table-responsive">
+    <table class="table table-curved table-striped mb-0">
+        <tbody>
+            <?php foreach ($cx['fields'] as $label => $value) { ?>
+            <tr>
+                <td><strong><?php echo $this->Html->safe($label); ?></strong></td>
+                <td><?php echo $this->Html->safe($value); ?></td>
+            </tr>
+            <?php } ?>
+        </tbody>
+    </table>
+</div>
+<?php } ?>

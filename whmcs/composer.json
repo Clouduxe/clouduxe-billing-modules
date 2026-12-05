@@ -15,7 +15,8 @@
     ],
     "autoload": {
         "psr-4": {
-            "Clouduxe\\BillingModules\\Whmcs\\": "modules/servers/clouduxe/src/"
+            "Clouduxe\\BillingModules\\Whmcs\\": "modules/servers/clouduxe/src/",
+            "Clouduxe\\BillingModules\\WhmcsCatalog\\": "modules/addons/clouduxe/src/"
         }
     },
     "autoload-dev": {

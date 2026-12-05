@@ -1,0 +1,483 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Clouduxe\BillingModules\WhmcsCatalog;
+
+/**
+ * The HTML of the Clouduxe admin page, in the Bootstrap classes WHMCS's admin area already loads. Every value is
+ * escaped here, at the point it is written into the page; nothing is loaded from another site.
+ */
+final class View
+{
+    public function __construct(private readonly string $moduleLink, private readonly string $formToken, private readonly string $whmcsToken = '')
+    {
+    }
+
+    public static function e(mixed $v): string
+    {
+        return htmlspecialchars(is_scalar($v) ? (string) $v : '', ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+    }
+
+    public function link(string $action, array $query = []): string
+    {
+        $q = ($action === '' ? [] : ['action' => $action]) + $query;
+        return $this->moduleLink . ($q === [] ? '' : '&' . http_build_query($q));
+    }
+
+    /** A POST form to $action carrying both form tokens and the server id. */
+    public function form(string $action, int $serverId, string $body, string $attrs = ''): string
+    {
+        $h = '<form method="post" action="' . self::e($this->link($action, ['server' => $serverId])) . '"' . $attrs . '>';
+        $h .= '<input type="hidden" name="cx_token" value="' . self::e($this->formToken) . '">';
+        if ($this->whmcsToken !== '') {
+            $h .= '<input type="hidden" name="token" value="' . self::e($this->whmcsToken) . '">';
+        }
+        $h .= '<input type="hidden" name="cx_server" value="' . $serverId . '">';
+        return $h . $body . '</form>';
+    }
+
+    /** Hidden inputs for a nested array of fields, such as a Selection's. */
+    public static function hidden(array $fields, string $prefix = ''): string
+    {
+        $h = '';
+        foreach ($fields as $k => $v) {
+            $name = $prefix === '' ? (string) $k : $prefix . '[' . $k . ']';
+            if (is_array($v)) {
+                $h .= self::hidden($v, $name);
+            } elseif (is_scalar($v) || $v === null) {
+                $h .= '<input type="hidden" name="' . self::e($name) . '" value="' . self::e((string) $v) . '">';
+            }
+        }
+        return $h;
+    }
+
+    /** @param list<array{level: string, text: string}> $messages */
+    public static function messages(array $messages): string
+    {
+        $h = '';
+        foreach ($messages as $m) {
+            $level = in_array($m['level'], ['success', 'info', 'warning', 'danger'], true) ? $m['level'] : 'info';
+            $h .= '<div class="alert alert-' . $level . '">' . self::e($m['text']) . '</div>';
+        }
+        return $h;
+    }
+
+    public function page(string $active, string $body, array $servers, int $serverId): string
+    {
+        $h = '<div class="cx-admin">';
+        $h .= '<ul class="nav nav-tabs" style="margin-bottom:15px">';
+        foreach (['' => 'Setup and catalog', 'sync' => 'Sync'] as $action => $label) {
+            $h .= '<li' . ($active === $action ? ' class="active"' : '') . '><a href="' . self::e($this->link($action, ['server' => $serverId])) . '">' . self::e($label) . '</a></li>';
+        }
+        $h .= '</ul>';
+        if (count($servers) > 1) {
+            $h .= '<form method="get" action="addonmodules.php" class="form-inline" style="margin-bottom:15px">';
+            $h .= '<input type="hidden" name="module" value="clouduxe">';
+            if ($active !== '') {
+                $h .= '<input type="hidden" name="action" value="' . self::e($active) . '">';
+            }
+            $h .= '<label for="cx-server">Clouduxe server</label> <select id="cx-server" name="server" class="form-control input-sm">';
+            foreach ($servers as $s) {
+                $h .= '<option value="' . $s['id'] . '"' . ($s['id'] === $serverId ? ' selected' : '') . '>' . self::e($s['name']) . ' (#' . $s['id'] . ')</option>';
+            }
+            $h .= '</select> <button type="submit" class="btn btn-default btn-sm">Switch</button></form>';
+        }
+        return $h . $body . '</div>';
+    }
+
+    public static function noServer(): string
+    {
+        return '<div class="alert alert-info"><strong>Connect Clouduxe first.</strong> Add a server in System Settings, Servers, Add New Server: '
+            . 'Module Clouduxe, Hostname api.clouduxe.com, and the API token as the Password. Then come back to this page.</div>';
+    }
+
+    /** @param array{ok: bool, message: string, currency: ?string, apiOrdering: ?bool, wallet: ?list<array{amount: int, currency: string}>} $c */
+    public function connection(array $c, string $serverName, int $serverId, ?string $currency, ?int $cachedAt): string
+    {
+        $h = '<div class="panel panel-default"><div class="panel-heading"><h3 class="panel-title">Connection</h3></div><div class="panel-body">';
+        $h .= '<p>' . ($c['ok'] ? '<span class="label label-success">Connected</span>' : '<span class="label label-danger">Not connected</span>')
+            . ' using the token of server <strong>' . self::e($serverName) . '</strong> (#' . $serverId . '). The token stays in that server\'s settings.</p>';
+        $h .= '<p class="' . ($c['ok'] ? 'text-muted' : 'text-danger') . '">' . self::e($c['message']) . '</p>';
+        $h .= '<dl class="dl-horizontal" style="margin-bottom:0">';
+        $h .= '<dt>Billing currency</dt><dd>' . ($currency === null ? 'Not known yet: add a billing address in the Clouduxe panel.' : self::e($currency)) . '</dd>';
+        if ($c['wallet'] !== null) {
+            $balances = array_map(static fn (array $b): string => Money::show($b['amount'], $b['currency']), $c['wallet']);
+            $h .= '<dt>Wallet credit</dt><dd>' . self::e($balances === [] ? 'None' : implode(', ', $balances)) . '</dd>';
+        }
+        if ($c['apiOrdering'] === false) {
+            $h .= '<dt>Ordering</dt><dd class="text-danger">Ordering through the API is switched off. Switch it on in the Clouduxe panel under API settings, or new orders will fail.</dd>';
+        }
+        $h .= '</dl></div></div>';
+        return $h;
+    }
+
+    /** The catalog: types, then sizes, with regions side by side, each cell a tick box and the cost per cycle. */
+    public function catalog(Catalog $catalog, int $serverId, array $mapped, ?int $cachedAt): string
+    {
+        $currency = $catalog->currency() ?? '';
+        $body = '<p class="text-muted">What Clouduxe charges you, per billing cycle, in ' . self::e($currency === '' ? 'your billing currency' : $currency)
+            . ', excluding tax. Tick a size to sell it in all its regions, or tick single regions. ';
+        if ($cachedAt !== null) {
+            $body .= 'Read ' . self::e(gmdate('H:i', $cachedAt)) . ' UTC; kept for up to five minutes.';
+        }
+        $body .= '</p>';
+        foreach ($catalog->grouped() as $type => $sizes) {
+            $regions = $catalog->regions($type);
+            $body .= '<h4>' . self::e(Catalog::typeLabel($type)) . '</h4><div class="table-responsive"><table class="table table-bordered table-condensed"><thead><tr><th style="width:28%">Size</th>';
+            foreach ($regions as $r) {
+                $body .= '<th>' . self::e(Catalog::regionLabel($r)) . '</th>';
+            }
+            $body .= '</tr></thead><tbody>';
+            foreach ($sizes as $key => $size) {
+                $body .= '<tr><td><label style="font-weight:600"><input type="checkbox" name="cx_pick[]" value="' . self::e('size:' . $key) . '"> ' . self::e($size['name']) . '</label>';
+                if ($size['description'] !== '') {
+                    $body .= '<br><small class="text-muted">' . self::e($size['description']) . '</small>';
+                }
+                if (isset($mapped[$key])) {
+                    $body .= '<br><span class="label label-info">Product #' . (int) $mapped[$key] . '</span>';
+                }
+                $body .= '</td>';
+                foreach ($regions as $r) {
+                    $plan = $size['plans'][$r] ?? null;
+                    if ($plan === null) {
+                        $body .= '<td class="text-muted">Not offered</td>';
+                        continue;
+                    }
+                    $body .= '<td><label style="font-weight:normal"><input type="checkbox" name="cx_pick[]" value="' . self::e('plan:' . $plan['id']) . '"> <code>' . self::e($plan['id']) . '</code></label>';
+                    if (!$plan['available']) {
+                        $body .= ' <span class="label label-warning">Sold out</span>';
+                    }
+                    $body .= '<br><small>' . self::costs($plan['cycles'], $currency) . '</small></td>';
+                }
+                $body .= '</tr>';
+            }
+            $body .= '</tbody></table></div>';
+        }
+        if ($catalog->isEmpty()) {
+            $body .= '<div class="alert alert-info">Clouduxe lists no plans for this account right now.</div>';
+        } else {
+            $body .= '<button type="submit" class="btn btn-primary">Choose what to sell</button>';
+        }
+        $h = '<div class="panel panel-default"><div class="panel-heading"><h3 class="panel-title">Catalog</h3></div><div class="panel-body">';
+        $h .= $this->form('configure', $serverId, $body);
+        $h .= $this->form('refresh', $serverId, '<button type="submit" class="btn btn-link btn-sm" style="padding-left:0">Check the connection and read the catalog again now</button>');
+        return $h . '</div></div>';
+    }
+
+    /** @param array<int, ?int> $cycles */
+    public static function costs(array $cycles, string $currency): string
+    {
+        $parts = [];
+        foreach ($cycles as $months => $cost) {
+            $parts[] = self::e(Quote::cycleName($months)) . ': ' . ($cost === null ? '<span class="text-muted">no price yet</span>' : self::e(Money::show($cost, $currency)));
+        }
+        return implode('<br>', $parts);
+    }
+
+    /**
+     * The "Choose what to sell" form.
+     *
+     * @param array<string, array{size: array, chosen: list<string>}> $sizes
+     * @param array<string, string> $images image id => name, offered by at least one chosen plan
+     * @param array<string, list<string>> $profiles size key => proxy profiles
+     */
+    public function configure(int $serverId, array $sizes, array $images, array $profiles, array $groups, array $serverGroups, array $currencies, string $costCurrency, array $existing, Selection $prefill): string
+    {
+        $e = [self::class, 'e'];
+        $b = '<div class="panel panel-default"><div class="panel-heading"><h3 class="panel-title">1. Sizes and regions</h3></div><div class="panel-body">';
+        $b .= '<p class="text-muted">One WHMCS product per size. Its "Plan" option lists the regions you tick, so your customers pick the region when they order.</p>';
+        foreach ($sizes as $key => $item) {
+            $size = $item['size'];
+            $b .= '<div style="margin-bottom:10px"><strong>' . $e($size['name']) . '</strong>';
+            if (isset($existing[$key])) {
+                $b .= ' <span class="label label-info">Already product #' . (int) $existing[$key] . '</span>';
+            }
+            $b .= '<div>';
+            foreach ($size['plans'] as $region => $plan) {
+                $checked = in_array($plan['id'], $item['chosen'], true) ? ' checked' : '';
+                $b .= '<label class="checkbox-inline"><input type="checkbox" name="cx_regions[' . $e($key) . '][]" value="' . $e($plan['id']) . '"' . $checked . '> '
+                    . $e(Catalog::regionLabel((string) $region)) . (!$plan['available'] ? ' <span class="label label-warning">Sold out</span>' : '') . '</label>';
+            }
+            $b .= '</div>';
+            if (isset($profiles[$key])) {
+                $b .= '<div class="row" style="margin-top:6px"><div class="col-sm-4"><label>Protection profile</label><select class="form-control input-sm" name="cx_profile[' . $e($key) . ']">';
+                foreach ($profiles[$key] as $p) {
+                    $b .= '<option value="' . $e($p) . '"' . (($prefill->profiles[$key] ?? '') === $p ? ' selected' : '') . '>' . $e($p) . '</option>';
+                }
+                $b .= '</select></div><div class="col-sm-8"><label>Ports to protect</label><input class="form-control input-sm" name="cx_ports[' . $e($key) . ']" value="' . $e($prefill->ports[$key] ?? '')
+                    . '" placeholder="tcp:25565, udp:27015-27030"><span class="help-block">Your customers fill in the origin IP and port at order: two custom fields are added to the product.</span></div></div>';
+            }
+            $b .= '</div>';
+        }
+        $b .= '</div></div>';
+
+        $b .= '<div class="panel panel-default"><div class="panel-heading"><h3 class="panel-title">2. Where the products go</h3></div><div class="panel-body"><div class="row">';
+        $b .= '<div class="col-sm-6"><label for="cx-group">Product group</label><select id="cx-group" class="form-control" name="cx_group"><option value="0">A new group, named below</option>';
+        foreach ($groups as $g) {
+            $b .= '<option value="' . $g['id'] . '"' . ($prefill->groupId === $g['id'] ? ' selected' : '') . '>' . $e($g['name']) . '</option>';
+        }
+        $b .= '</select><input class="form-control" style="margin-top:5px" name="cx_group_name" maxlength="100" placeholder="New group name, such as Cloud servers" value="' . $e($prefill->groupName) . '"></div>';
+        $b .= '<div class="col-sm-6"><label for="cx-sgroup">Server group</label><select id="cx-sgroup" class="form-control" name="cx_server_group">';
+        if ($serverGroups === []) {
+            $b .= '<option value="0">Make a group named Clouduxe with this server</option>';
+        }
+        foreach ($serverGroups as $g) {
+            $b .= '<option value="' . $g['id'] . '"' . ($prefill->serverGroupId === $g['id'] ? ' selected' : '') . '>' . $e($g['name']) . '</option>';
+        }
+        $b .= '</select></div></div></div></div>';
+
+        $b .= '<div class="panel panel-default"><div class="panel-heading"><h3 class="panel-title">3. Operating systems and billing cycles</h3></div><div class="panel-body">';
+        if ($images !== []) {
+            $b .= '<label>Operating System option</label><p class="text-muted">The first one ticked is the product\'s default. A system goes on a product only when all its chosen regions offer it.</p><div style="margin-bottom:10px">';
+            asort($images);
+            foreach ($images as $id => $name) {
+                $checked = $prefill->images === [] || in_array($id, $prefill->images, true) ? ' checked' : '';
+                $b .= '<label class="checkbox-inline" style="margin-left:0;margin-right:12px"><input type="checkbox" name="cx_images[]" value="' . $e($id) . '"' . $checked . '> ' . $e($name) . '</label>';
+            }
+            $b .= '</div>';
+        }
+        $b .= '<label>Billing cycles to offer</label><div>';
+        foreach (\Clouduxe\BillingModules\Core\OrderSpec::CYCLES as $m) {
+            $checked = in_array($m, $prefill->cycles === [] ? [1, 12] : $prefill->cycles, true) ? ' checked' : '';
+            $b .= '<label class="checkbox-inline"><input type="checkbox" name="cx_cycles[]" value="' . $m . '"' . $checked . '> ' . $e(Quote::cycleName($m)) . '</label>';
+        }
+        $b .= '</div><p class="help-block">New services order the same length on Clouduxe as your customer pays for ("match the service").</p></div></div>';
+
+        $b .= '<div class="panel panel-default"><div class="panel-heading"><h3 class="panel-title">4. Your prices</h3></div><div class="panel-body">';
+        $b .= '<div class="form-group"><label for="cx-currency">WHMCS currency to price in</label><select id="cx-currency" class="form-control" name="cx_currency" style="max-width:300px">';
+        $pick = $prefill->currencyId;
+        if ($pick === 0) {
+            foreach ($currencies as $c) {
+                if ($c['code'] === $costCurrency) {
+                    $pick = $c['id'];
+                }
+            }
+        }
+        foreach ($currencies as $c) {
+            $label = $c['code'] . ($c['code'] === $costCurrency ? ' (your Clouduxe currency)' : ' (differs from your Clouduxe currency, ' . $costCurrency . ')');
+            $b .= '<option value="' . $c['id'] . '"' . ($c['id'] === $pick || ($pick === 0 && $c['default']) ? ' selected' : '') . '>' . $e($label) . '</option>';
+        }
+        $b .= '</select><span class="help-block">Your other WHMCS currencies get these products switched off until you set their prices on the product\'s Pricing tab. '
+            . 'In a currency that differs from ' . $e($costCurrency) . ', nothing is converted for you: type your prices.</span></div>';
+        $mode = (string) ($prefill->rule['mode'] ?? 'markup');
+        $radio = static fn (string $v, string $label) => '<div class="radio"><label><input type="radio" name="cx_mode" value="' . $v . '"' . ($mode === $v ? ' checked' : '') . '> ' . $label . '</label></div>';
+        $b .= $radio('markup', 'A markup on my cost: <input class="form-control input-sm" style="display:inline-block;width:90px" name="cx_markup" value="' . $e($prefill->rule['markup'] ?? '25') . '"> percent');
+        $b .= $radio('fixed', 'A fixed amount on top of my cost: <input class="form-control input-sm" style="display:inline-block;width:110px" name="cx_fixed" value="' . $e($prefill->rule['fixed'] ?? '') . '"> ' . $e($costCurrency) . ' a month (times the months of each cycle)');
+        $b .= $radio('typed', 'Type my prices (below, per size and cycle)');
+        $round = (string) ($prefill->rule['rounding'] ?? 'none');
+        $b .= '<div class="form-group" style="margin-top:10px"><label for="cx-round">Rounding (markup and fixed amount)</label><select id="cx-round" class="form-control input-sm" name="cx_rounding" style="max-width:300px">';
+        foreach (['none' => 'None', 'whole' => 'Up to the next .00', '99' => 'Up to the next .99'] as $v => $label) {
+            $b .= '<option value="' . $v . '"' . ($round === $v ? ' selected' : '') . '>' . $label . '</option>';
+        }
+        $b .= '</select></div>';
+        $b .= '<h5>Typed prices</h5><p class="text-muted">Used with "Type my prices" only, in the WHMCS currency chosen above. One price per cycle covers every region of the size. Your cost is shown for each region.</p>';
+        $b .= '<div class="table-responsive"><table class="table table-condensed"><thead><tr><th>Size</th>';
+        foreach (\Clouduxe\BillingModules\Core\OrderSpec::CYCLES as $m) {
+            $b .= '<th>' . $e(Quote::cycleName($m)) . '</th>';
+        }
+        $b .= '</tr></thead><tbody>';
+        foreach ($sizes as $key => $item) {
+            $b .= '<tr><td>' . $e($item['size']['name']) . '</td>';
+            foreach (\Clouduxe\BillingModules\Core\OrderSpec::CYCLES as $m) {
+                $hint = [];
+                foreach ($item['size']['plans'] as $region => $plan) {
+                    if (in_array($plan['id'], $item['chosen'], true) && ($plan['cycles'][$m] ?? null) !== null) {
+                        $hint[] = Catalog::regionLabel((string) $region) . ' ' . Money::show($plan['cycles'][$m], $costCurrency);
+                    }
+                }
+                $b .= '<td><input class="form-control input-sm" style="width:100px" name="cx_typed[' . $e($key) . '][' . $m . ']" value="' . $e($prefill->typed[$key][$m] ?? '') . '">'
+                    . ($hint === [] ? '' : '<small class="text-muted">Cost: ' . $e(implode(', ', $hint)) . '</small>') . '</td>';
+            }
+            $b .= '</tr>';
+        }
+        $b .= '</tbody></table></div>';
+        $b .= '<div class="checkbox"><label><input type="checkbox" name="cx_below_cost" value="1"' . (($prefill->rule['below_cost'] ?? '') === '1' ? ' checked' : '') . '> Allow prices below cost (you lose money on every such order)</label></div>';
+        $b .= '<div class="checkbox"><label><input type="checkbox" name="cx_unchecked_ok" value="1"' . (($prefill->rule['unchecked_ok'] ?? '') === '1' ? ' checked' : '') . '> I checked these prices cover my cost (needed only when WHMCS has no exchange rate to compare them)</label></div>';
+        if ($existing !== []) {
+            $b .= '<div class="checkbox"><label><input type="checkbox" name="cx_update_prices" value="1"' . ($prefill->updatePrices ? ' checked' : '') . '> Update prices on products that already exist (otherwise only missing regions and systems are added)</label></div>';
+        }
+        $b .= '</div></div>';
+        $b .= '<button type="submit" class="btn btn-primary">Preview prices</button> <a class="btn btn-default" href="' . $e($this->link('', ['server' => $serverId])) . '">Back to the catalog</a>';
+        return $this->form('preview', $serverId, $b);
+    }
+
+    /** The preview: per product, cost, sell price and margin per region and cycle; and the confirm button when all is well. */
+    public function preview(int $serverId, array $prepared, Selection $s, bool $ready): string
+    {
+        $ctx = $prepared['context'];
+        $h = '<p>Priced with ' . self::e($prepared['rule']->describe($ctx->costCurrency)) . ', in ' . self::e($ctx->sellCurrency) . ', into product group <strong>'
+            . self::e($prepared['group']['name']) . '</strong>' . ($prepared['group']['id'] === 0 ? ' (new)' : '') . '.</p>';
+        if (!$ctx->sameCurrency()) {
+            $h .= '<div class="alert alert-warning">Your WHMCS prices are in ' . self::e($ctx->sellCurrency) . ' and Clouduxe bills you in ' . self::e($ctx->costCurrency) . '. Nothing is converted for you. '
+                . ($ctx->comparable() ? 'The "cost in ' . self::e($ctx->sellCurrency) . '" column is only a suggestion from your WHMCS exchange rates: check it.' : 'WHMCS has no exchange rate for ' . self::e($ctx->costCurrency) . ', so the prices cannot be compared with your cost.') . '</div>';
+        }
+        foreach ($prepared['products'] as $p) {
+            $q = $p['quote'];
+            $h .= '<div class="panel panel-default"><div class="panel-heading"><h3 class="panel-title">' . self::e($p['name']);
+            $h .= $p['existing'] !== null ? ' <span class="label label-info">Already product #' . (int) $p['existing']['productId'] . '</span>' : ' <span class="label label-default">New product</span>';
+            $h .= '</h3></div><div class="panel-body">';
+            foreach ($p['problems'] as $msg) {
+                $h .= '<div class="alert alert-danger">' . self::e($msg) . '</div>';
+            }
+            foreach ($q->problems as $msg) {
+                $h .= '<div class="alert alert-danger">' . self::e($msg) . '</div>';
+            }
+            foreach (array_merge($p['warnings'], $q->notes) as $msg) {
+                $h .= '<div class="alert alert-warning">' . self::e($msg) . '</div>';
+            }
+            if ($p['existing'] !== null) {
+                $h .= '<p class="text-muted">' . ($s->updatePrices ? 'Its prices will be replaced with these.' : 'Missing regions and systems are added; its current prices stay as they are.') . '</p>';
+            }
+            if ($p['images'] !== []) {
+                $h .= '<p>Operating System option: ' . self::e(implode(', ', $p['images'])) . '</p>';
+            }
+            $h .= self::linesTable($q->lines, $p['labels'], $ctx);
+            $h .= '</div></div>';
+        }
+        if ($ready) {
+            $body = self::hidden(['cx_selection' => (string) json_encode($s->toInput())]) . self::hidden(['cx_fingerprint' => $prepared['fingerprint']]);
+            $body .= '<button type="submit" class="btn btn-success">Create these products</button>';
+            $h .= $this->form('create', $serverId, $body, ' style="display:inline-block"');
+        } else {
+            $h .= '<div class="alert alert-danger">Nothing is created until the problems above are fixed.</div>';
+        }
+        $back = self::hidden(['cx_selection' => (string) json_encode($s->toInput())]) . ' <button type="submit" class="btn btn-default">Change my choices</button>';
+        $h .= $this->form('configure', $serverId, $back, ' style="display:inline-block;margin-left:6px"');
+        return $h;
+    }
+
+    /** @param array<string, string> $labels plan id => region */
+    public static function linesTable(array $lines, array $labels, PriceContext $ctx): string
+    {
+        if ($lines === []) {
+            return '';
+        }
+        $same = $ctx->sameCurrency();
+        $h = '<table class="table table-condensed table-striped"><thead><tr><th>Region</th><th>Cycle</th><th>Your cost (' . self::e($ctx->costCurrency) . ')</th>';
+        if (!$same) {
+            $h .= '<th>Cost in ' . self::e($ctx->sellCurrency) . ' (suggestion)</th>';
+        }
+        $h .= '<th>Sell price</th><th>Margin</th></tr></thead><tbody>';
+        foreach ($lines as $l) {
+            $h .= '<tr' . ($l['below'] ? ' class="danger"' : '') . '><td>' . self::e($labels[$l['planId']] ?? $l['planId']) . '</td><td>' . self::e(Quote::cycleName($l['months'])) . '</td>';
+            $h .= '<td>' . self::e(Money::show($l['cost'], $ctx->costCurrency)) . '</td>';
+            if (!$same) {
+                $h .= '<td>' . ($l['costInSell'] === null ? 'n/a' : self::e(Money::show($l['costInSell'], $ctx->sellCurrency))) . '</td>';
+            }
+            $margin = $l['costInSell'] === null ? 'n/a' : Money::show($l['sell'] - $l['costInSell'], $ctx->sellCurrency) . ' (' . Money::showPercent($l['marginBp']) . ')';
+            $h .= '<td><strong>' . self::e(Money::show($l['sell'], $ctx->sellCurrency)) . '</strong></td><td' . ($l['below'] ? ' class="text-danger"' : '') . '>' . self::e($margin) . '</td></tr>';
+        }
+        return $h . '</tbody></table>';
+    }
+
+    /** The Sync view: every product made here, its margin today, below-cost and sold-out flags, and the two actions. */
+    public function sync(int $serverId, array $report, ?array $lastRun, string $productLinkBase): string
+    {
+        $s = Sync::summary($report);
+        $h = '<p class="text-muted">Today\'s Clouduxe cost against your live WHMCS prices. Nothing here changes a price unless you tick products, preview, and confirm.</p>';
+        if ($lastRun !== null) {
+            $h .= '<p class="text-muted">Daily check ' . self::e(gmdate('Y-m-d H:i', (int) $lastRun['at'])) . ' UTC: ' . (int) $lastRun['below'] . ' below cost, ' . (int) $lastRun['soldOut'] . ' with sold-out plans.</p>';
+        }
+        if ($report === []) {
+            return $h . '<div class="alert alert-info">No products have been made from this page yet for this server.</div>';
+        }
+        if ($s['below'] > 0) {
+            $h .= '<div class="alert alert-danger">' . $s['below'] . ' product(s) now sell below your cost in at least one region or cycle.</div>';
+        }
+        $b = '';
+        foreach ($report as $e) {
+            $flags = '';
+            if (!$e['exists']) {
+                $flags .= ' <span class="label label-default">Deleted in WHMCS</span>';
+            }
+            if ($e['hidden']) {
+                $flags .= ' <span class="label label-default">Hidden</span>';
+            }
+            if ($e['below']) {
+                $flags .= ' <span class="label label-danger">Below cost</span>';
+            }
+            if ($e['soldOut']) {
+                $flags .= ' <span class="label label-warning">Sold out</span>';
+            }
+            if ($e['gone']) {
+                $flags .= ' <span class="label label-danger">Plan no longer listed</span>';
+            }
+            if ($e['costChanged']) {
+                $flags .= ' <span class="label label-info">Cost changed</span>';
+            }
+            $b .= '<div class="panel panel-' . ($e['below'] ? 'danger' : 'default') . '"><div class="panel-heading"><label style="margin:0"><input type="checkbox" name="cx_products[]" value="' . (int) $e['productId'] . '"> '
+                . self::e($e['name']) . '</label> <a href="' . self::e($productLinkBase . (int) $e['productId']) . '">#' . (int) $e['productId'] . '</a>' . $flags . '</div>';
+            if ($e['lines'] !== []) {
+                $sameCur = $e['currency'] === $e['sellCurrency'];
+                $b .= '<table class="table table-condensed"><thead><tr><th>Region</th><th>Cycle</th><th>Cost now (' . self::e($e['currency']) . ')</th><th>Cost when made</th>'
+                    . ($sameCur ? '' : '<th>Cost in ' . self::e($e['sellCurrency']) . ' (estimate)</th>') . '<th>Your price</th><th>Margin</th></tr></thead><tbody>';
+                foreach ($e['lines'] as $l) {
+                    $b .= '<tr' . ($l['below'] ? ' class="danger"' : '') . '><td>' . self::e($l['region']) . ($l['soldOut'] ? ' <span class="label label-warning">Sold out</span>' : '') . ($l['subHidden'] ? ' <span class="label label-default">Hidden</span>' : '') . '</td>';
+                    $b .= '<td>' . self::e(Quote::cycleName($l['months'])) . '</td><td>' . self::e(Money::show($l['cost'], $e['currency'])) . '</td>';
+                    $b .= '<td>' . ($l['costThen'] === null ? 'n/a' : self::e(Money::show($l['costThen'], $e['currency']))) . '</td>';
+                    if (!$sameCur) {
+                        $b .= '<td>' . ($l['costInSell'] === null ? 'n/a' : self::e(Money::show($l['costInSell'], $e['sellCurrency']))) . '</td>';
+                    }
+                    $margin = $l['costInSell'] === null ? 'n/a' : Money::show($l['sell'] - $l['costInSell'], $e['sellCurrency']) . ' (' . Money::showPercent($l['marginBp']) . ')';
+                    $b .= '<td>' . self::e(Money::show($l['sell'], $e['sellCurrency'])) . '</td><td' . ($l['below'] ? ' class="text-danger"' : '') . '><strong>' . self::e($margin) . '</strong></td></tr>';
+                }
+                $b .= '</tbody></table>';
+            }
+            $b .= '</div>';
+        }
+        $b .= '<button type="submit" name="cx_op" value="reprice" class="btn btn-primary">Apply my markup again</button> ';
+        $b .= '<button type="submit" name="cx_op" value="hide" class="btn btn-default">Hide sold-out plans</button>';
+        $b .= '<p class="help-block">Both show a preview first. Tick the products to include.</p>';
+        return $h . $this->form('sync_preview', $serverId, $b);
+    }
+
+    public function repricePreview(int $serverId, array $preview, string $fingerprint): string
+    {
+        $h = '<h4>Apply my markup again: preview</h4>';
+        $any = false;
+        foreach ($preview as $item) {
+            $h .= '<div class="panel panel-default"><div class="panel-heading">' . self::e($item['name']) . ' #' . (int) $item['productId'] . '</div><div class="panel-body">';
+            if ($item['skip'] !== null) {
+                $h .= '<p class="text-muted">Left as it is: ' . self::e($item['skip']) . '</p></div></div>';
+                continue;
+            }
+            $any = true;
+            $cur = $item['sellCurrency'];
+            $h .= '<table class="table table-condensed"><thead><tr><th>Region</th><th>Cycle</th><th>Cost now</th><th>Price now</th><th>New price</th><th>New margin</th></tr></thead><tbody>';
+            foreach ($item['lines'] as $l) {
+                $h .= '<tr' . ($l['below'] ? ' class="danger"' : '') . '><td>' . self::e($l['region']) . '</td><td>' . self::e(Quote::cycleName($l['months'])) . '</td><td>' . self::e(Money::show($l['cost'], $cur)) . '</td>';
+                $h .= '<td>' . ($l['sellNow'] === null ? 'n/a' : self::e(Money::show($l['sellNow'], $cur))) . '</td><td><strong>' . self::e(Money::show($l['sell'], $cur)) . '</strong></td><td>' . self::e(Money::showPercent($l['marginBp'])) . '</td></tr>';
+            }
+            $h .= '</tbody></table></div></div>';
+        }
+        $ids = array_map(static fn (array $i): int => $i['productId'], $preview);
+        if ($any) {
+            $body = self::hidden(['cx_op' => 'reprice', 'cx_products' => $ids, 'cx_fingerprint' => $fingerprint]) . '<button type="submit" class="btn btn-success">Save these prices</button>';
+            $h .= $this->form('sync_apply', $serverId, $body, ' style="display:inline-block"');
+        }
+        return $h . ' <a class="btn btn-default" href="' . self::e($this->link('sync', ['server' => $serverId])) . '">Back to Sync</a>';
+    }
+
+    public function hidePreview(int $serverId, array $preview, array $productIds, string $fingerprint): string
+    {
+        $h = '<h4>Hide sold-out plans: preview</h4>';
+        if ($preview === []) {
+            return $h . '<div class="alert alert-info">Nothing to hide: the ticked products have no sold-out plan that is still shown.</div><a class="btn btn-default" href="' . self::e($this->link('sync', ['server' => $serverId])) . '">Back to Sync</a>';
+        }
+        $h .= '<ul>';
+        foreach ($preview as $item) {
+            $what = [];
+            if ($item['hideSubs'] !== []) {
+                $what[] = 'hide ' . implode(', ', $item['hideSubs']) . ' in its Plan option';
+            }
+            if ($item['hideProduct']) {
+                $what[] = 'hide the product (every plan is sold out)';
+            }
+            $h .= '<li><strong>' . self::e($item['name']) . '</strong> #' . (int) $item['productId'] . ': ' . self::e(implode(' and ', $what)) . '</li>';
+        }
+        $h .= '</ul>';
+        $body = self::hidden(['cx_op' => 'hide', 'cx_products' => $productIds, 'cx_fingerprint' => $fingerprint]) . '<button type="submit" class="btn btn-warning">Hide them</button>';
+        return $h . $this->form('sync_apply', $serverId, $body, ' style="display:inline-block"') . ' <a class="btn btn-default" href="' . self::e($this->link('sync', ['server' => $serverId])) . '">Back to Sync</a>';
+    }
+}

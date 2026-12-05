@@ -40,8 +40,11 @@ final class ProvisionerTest extends TestCase
         ['id' => 14, 'term' => 1, 'period' => 'onetime'],
     ];
 
+    private const KEYS = ['5b1f3c2e-8a4d-4e6f-9b0c-1d2e3f4a5b6c'];
+
     private FakePanel $panel;
     private MemoryLinkStore $store;
+    private float $now = 1000.0;
 
     protected function setUp(): void
     {
@@ -49,9 +52,13 @@ final class ProvisionerTest extends TestCase
         $this->store = new MemoryLinkStore();
     }
 
+    /** A fake clock and sleep, so a wait for an action costs no real time. */
     private function provisioner(FakeGateway $api): Provisioner
     {
-        return new Provisioner(new ServiceManager($api, $this->store), $this->panel, self::INSTALL);
+        $manager = new ServiceManager($api, $this->store, null, 20, function (int $s): void {
+            $this->now += $s;
+        }, fn (): float => $this->now);
+        return new Provisioner($manager, $this->panel, self::INSTALL);
     }
 
     /** addService's $vars when Blesta activates a paid pending service: its stored fields plus what Blesta adds. */
@@ -148,15 +155,57 @@ final class ProvisionerTest extends TestCase
         }
     }
 
-    public function testConfigurableOptionsOverridePlanAndImage(): void
+    private const ALLOWED = ['allowed_plans' => 'vps-nvme-4-singapore, vps-nvme-8-mumbai', 'allowed_images' => 'debian-12'];
+    private const SELECTS = ['plan' => 'select', 'os' => 'radio'];
+
+    public function testSelectOptionsOnTheAllowListOverridePlanAndImage(): void
     {
         $spec = $this->provisioner(new FakeGateway())->spec(self::SERVICE, self::CLIENT, $this->vars([
             'configoptions' => ['plan' => 'vps-nvme-4-singapore', 'os' => 'debian-12'],
             Provisioner::FIELD_HOSTNAME => 'node1',
-        ]), self::META, self::PRICING);
+        ]), self::ALLOWED + self::META, self::PRICING, self::SELECTS);
         $this->assertSame('vps-nvme-4-singapore', $spec->planId);
         $this->assertSame('debian-12', $spec->imageId);
         $this->assertSame('srv4210.servers.example.net', $spec->hostname, 'a single-label name falls back to the hostname domain');
+
+        // The package's own plan and image need no allow-list entry.
+        $spec = $this->provisioner(new FakeGateway())->spec(self::SERVICE, self::CLIENT, $this->vars([
+            'configoptions' => ['plan' => 'vps-nvme-4-mumbai', 'os' => 'ubuntu-24.04'],
+        ]), self::META, self::PRICING, self::SELECTS);
+        $this->assertSame('vps-nvme-4-mumbai', $spec->planId);
+    }
+
+    public function testAnOptionValueOffTheAllowListIsRefusedBeforeAnyOrder(): void
+    {
+        foreach ([
+            [['plan' => 'dedicated-epyc-64'], 'plan'],
+            [['os' => 'windows-2022'], 'operating system'],
+        ] as [$options, $what]) {
+            $api = $this->orderApi();
+            try {
+                $this->provisioner($api)->create($this->vars(['configoptions' => $options]), self::ALLOWED + self::META, self::PRICING, self::SELECTS);
+                $this->fail('expected a refusal for ' . $what);
+            } catch (ModuleException $e) {
+                $this->assertSame('cx_option_not_allowed', $e->errorCode);
+                $this->assertSame(ErrorCatalog::CUSTOMER_GENERIC, $e->customerMessage);
+            }
+            $this->assertSame([], $api->callsTo('createOrder'));
+        }
+    }
+
+    public function testAFreeTextOrUntypedPlanOptionIsRefusedBeforeAnyOrder(): void
+    {
+        foreach ([['plan' => 'text'], ['plan' => 'textarea'], ['plan' => 'quantity'], []] as $types) {
+            $api = $this->orderApi();
+            try {
+                // Even a value that is on the allow-list: a customer typed it, so it is not trusted.
+                $this->provisioner($api)->create($this->vars(['configoptions' => ['plan' => 'vps-nvme-8-mumbai']]), self::ALLOWED + self::META, self::PRICING, $types);
+                $this->fail('expected a refusal for ' . json_encode($types));
+            } catch (ModuleException $e) {
+                $this->assertSame('cx_option_free_text', $e->errorCode);
+            }
+            $this->assertSame([], $api->callsTo('createOrder'));
+        }
     }
 
     public function testOnlyTheOrderFormFieldsAreKept(): void
@@ -243,18 +292,51 @@ final class ProvisionerTest extends TestCase
     // ---------------------------------------------------------------------------------------------------------------
     // Lifecycle and actions
 
-    public function testSuspendMarksThenPowersOff(): void
+    public function testSuspendMarksThenPowersOffAndWaitsForThePowerOff(): void
     {
         $this->linked();
         $api = new FakeGateway([
             'getService' => Fixtures::service([], $this->ref()),
             'updateService' => Fixtures::service([], $this->ref()),
             'power' => Fixtures::action('power_off'),
+            'getAction#seq' => [Fixtures::action('power_off', 'running'), Fixtures::action('power_off', 'succeeded')],
         ]);
         $this->provisioner($api)->suspend(self::SERVICE, self::CLIENT);
         $this->assertSame(['metadata' => ['panelSuspended' => '1']], $api->callsTo('updateService')[0]['args'][1]);
         $this->assertTrue($this->store->load($this->ref())->panelSuspended);
         $this->assertSame('poweroff', $api->callsTo('power')[0]['args'][1]);
+        $this->assertCount(2, $api->callsTo('getAction'));
+    }
+
+    public function testASuspendWhosePowerOffFailsIsReportedAsFailed(): void
+    {
+        $this->linked();
+        $api = new FakeGateway([
+            'getService' => Fixtures::service([], $this->ref()),
+            'updateService' => Fixtures::service([], $this->ref()),
+            'power' => Fixtures::action('power_off'),
+            'getAction' => Fixtures::action('power_off', 'failed'),
+        ]);
+        try {
+            $this->provisioner($api)->suspend(self::SERVICE, self::CLIENT);
+            $this->fail('a failed power-off must fail the suspend, so Blesta retries');
+        } catch (ModuleException $e) {
+            $this->assertSame('cx_suspend_failed', $e->errorCode);
+        }
+    }
+
+    public function testLifecycleCallsLookUpTheServiceByReferenceWhenTheLinkIsLost(): void
+    {
+        // No stored link: terminate adopts the service Clouduxe holds for this Blesta service, then ends it.
+        $api = new FakeGateway([
+            'listServicesByReference' => [Fixtures::service([], $this->ref())],
+            'listOrdersByReference' => [],
+            'getService' => Fixtures::service([], $this->ref()),
+            'terminate' => Fixtures::action('terminate'),
+        ]);
+        $this->provisioner($api)->cancel(self::SERVICE, self::CLIENT);
+        $this->assertCount(1, $api->callsTo('terminate'));
+        $this->assertSame(Fixtures::SERVICE_ID, $this->store->load($this->ref())->serviceId);
     }
 
     public function testCancelTerminates(): void
@@ -287,12 +369,89 @@ final class ProvisionerTest extends TestCase
             'getService' => Fixtures::service([], $this->ref()),
             'listPlanOptions' => [['planId' => 'vps-nvme-8-mumbai']],
             'changePlan' => Fixtures::action('plan_change'),
+            'getAction' => Fixtures::action('plan_change', 'running'),
         ]);
         $p = $this->provisioner($api);
-        $this->assertNull($p->edit(self::SERVICE, self::CLIENT, self::META, []), 'no plan option: nothing is sent');
-        $this->assertNull($p->edit(self::SERVICE, self::CLIENT, self::META, ['plan' => 'vps-nvme-4-mumbai']), 'same plan: nothing is sent');
-        $this->assertNotNull($p->edit(self::SERVICE, self::CLIENT, self::META, ['plan' => 'vps-nvme-8-mumbai']));
+        $meta = self::ALLOWED + self::META;
+        $old = ['plan' => 'vps-nvme-4-mumbai'];
+        $this->assertNull($p->edit(self::SERVICE, self::CLIENT, $meta, [], $old, self::SELECTS), 'no plan option: nothing is sent');
+        $this->assertNull($p->edit(self::SERVICE, self::CLIENT, $meta, $old, $old, self::SELECTS), 'same plan: nothing is sent');
+        $this->assertNotNull($p->edit(self::SERVICE, self::CLIENT, $meta, ['plan' => 'vps-nvme-8-mumbai'], $old, self::SELECTS));
         $this->assertCount(1, $api->callsTo('changePlan'));
+
+        // A later edit that leaves the option as it was (a note, a renew date) sends nothing, even with the change pending.
+        $now = ['plan' => 'vps-nvme-8-mumbai'];
+        $this->assertNull($p->edit(self::SERVICE, self::CLIENT, $meta, $now, $now, self::SELECTS));
+        $this->assertCount(1, $api->callsTo('changePlan'));
+
+        // An edit to a plan off the allow-list is refused before any call.
+        try {
+            $p->edit(self::SERVICE, self::CLIENT, $meta, ['plan' => 'dedicated-epyc-64'], $now, self::SELECTS);
+            $this->fail('expected a refusal');
+        } catch (ModuleException $e) {
+            $this->assertSame('cx_option_not_allowed', $e->errorCode);
+        }
+        $this->assertCount(1, $api->callsTo('changePlan'));
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // A proxy's origin, checked again on unsuspend and plan change
+
+    /** A suspended proxy (service 4210, client 77) that forwards to 203.0.113.10, client 77's VPS (service 500). */
+    private function existingProxy(string $vpsIp, string $vpsStatus = 'active'): FakeGateway
+    {
+        $proxyRef = $this->ref();
+        $vpsRef = $this->ref(500, 77);
+        $this->store->put($proxyRef, new LinkState(null, 'p-1', null, true, [], null, null, '203.0.113.10', 27015));
+        $this->store->put($vpsRef, new LinkState(null, self::OWN_VPS));
+        $this->panel->suspendedServices = [77 => [500]];
+        $proxy = Fixtures::service(['id' => 'p-1', 'type' => 'proxy', 'server' => null, 'planId' => 'proxy-1', 'metadata' => $proxyRef->metadata() + ['panelSuspended' => '1']], $proxyRef);
+        $vps = Fixtures::service(['id' => self::OWN_VPS, 'status' => $vpsStatus, 'server' => ['ipv4' => [$vpsIp]] + Fixtures::service()['server']], $vpsRef);
+        return new FakeGateway([
+            'getService' => fn (string $id): array => $id === 'p-1' ? $proxy : $vps,
+            'updateService' => $proxy,
+            'listPlanOptions' => [['planId' => 'proxy-2'], ['planId' => 'proxy-3']],
+            'changePlan' => Fixtures::action('plan_change'),
+            'getAction' => Fixtures::action('plan_change', 'running'),
+        ]);
+    }
+
+    public function testUnsuspendAndPlanChangeOfAProxyWhoseOriginLeftTheClientAreRefused(): void
+    {
+        $api = $this->existingProxy('198.51.100.7');
+        $p = $this->provisioner($api);
+        foreach ([
+            fn () => $p->unsuspend(self::SERVICE, self::CLIENT),
+            fn () => $p->changePackage(self::SERVICE, self::CLIENT, ['plan' => 'proxy-2'] + self::PROXY_META),
+        ] as $call) {
+            try {
+                $call();
+                $this->fail('expected a refusal');
+            } catch (ModuleException $e) {
+                $this->assertSame('origin_not_yours', $e->errorCode);
+            }
+        }
+        $this->assertSame([], $api->callsTo('updateService'));
+        $this->assertSame([], $api->callsTo('changePlan'));
+    }
+
+    public function testUnsuspendOfAProxyWhoseOriginIsStillTheClientsRuns(): void
+    {
+        // The VPS is suspended in Blesta and on Clouduxe: it is still the client's own, so the proxy may come back.
+        $api = $this->existingProxy('203.0.113.10', 'suspended');
+        $this->provisioner($api)->unsuspend(self::SERVICE, self::CLIENT);
+        $this->assertCount(1, $api->callsTo('updateService'));
+    }
+
+    public function testEveryCallThatRechecksTheOriginPassesTheClientsServices(): void
+    {
+        $api = $this->existingProxy('203.0.113.10', 'suspended');
+        $p = $this->provisioner($api);
+        $p->unsuspend(self::SERVICE, self::CLIENT);
+        $p->changePackage(self::SERVICE, self::CLIENT, ['plan' => 'proxy-2'] + self::PROXY_META);
+        $p->edit(self::SERVICE, self::CLIENT, ['allowed_plans' => 'proxy-3'] + self::PROXY_META, ['plan' => 'proxy-3'], ['plan' => 'proxy-2'], ['plan' => 'select']);
+        $asked = array_filter($this->panel->serviceQueries, static fn (array $q): bool => $q['client'] === self::CLIENT && $q['exclude'] === self::SERVICE && $q['suspended']);
+        $this->assertCount(3, $asked, 'unsuspend, package change and edit each asked Blesta for the client\'s active and suspended services');
     }
 
     public function testCustomerActionsAnswerCustomerSafeText(): void
@@ -323,23 +482,55 @@ final class ProvisionerTest extends TestCase
         $this->assertCount(1, $api->callsTo('resetPasswordByEmail'));
     }
 
-    public function testCustomerReinstallOnlyTakesAnImageOfThisServer(): void
+    private const IMAGES = [
+        ['object' => 'image', 'id' => 'ubuntu-24.04', 'name' => 'Ubuntu 24.04', 'family' => 'linux'],
+        ['object' => 'image', 'id' => 'windows-2022', 'name' => 'Windows Server 2022', 'family' => 'windows'],
+    ];
+
+    public function testCustomerReinstallOnlyTakesALinuxImageOfThisServerAndSendsTheKeys(): void
     {
         $this->linked();
         $api = new FakeGateway([
             'getService' => Fixtures::service([], $this->ref()),
-            'listImages' => [['id' => 'ubuntu-24.04', 'name' => 'Ubuntu 24.04']],
+            'listImages' => self::IMAGES,
             'reinstall' => Fixtures::action('reinstall'),
         ]);
-        $meta = ['customer_rebuild' => 'true'] + self::META;
-        try {
-            $this->provisioner($api)->clientAction(self::SERVICE, self::CLIENT, $meta, 'reinstall', 'some-other-image');
-            $this->fail('expected a refusal');
-        } catch (ModuleException $e) {
-            $this->assertSame([], $api->callsTo('reinstall'));
+        $meta = ['customer_rebuild' => 'true', 'ssh_key_ids' => self::KEYS[0]] + self::META;
+        foreach (['some-other-image', 'windows-2022'] as $image) {
+            try {
+                $this->provisioner($api)->clientAction(self::SERVICE, self::CLIENT, $meta, 'reinstall', $image);
+                $this->fail('expected a refusal for ' . $image);
+            } catch (ModuleException $e) {
+                $this->assertSame([], $api->callsTo('reinstall'));
+            }
         }
         $this->provisioner($api)->clientAction(self::SERVICE, self::CLIENT, $meta, 'reinstall', 'ubuntu-24.04');
-        $this->assertSame('ubuntu-24.04', $api->callsTo('reinstall')[0]['args'][1]['imageId']);
+        $this->assertSame(['imageId' => 'ubuntu-24.04', 'sshKeyIds' => self::KEYS], array_intersect_key($api->callsTo('reinstall')[0]['args'][1], ['imageId' => 1, 'sshKeyIds' => 1]));
+    }
+
+    public function testReinstallIsOffAndRefusedWithoutSshKeys(): void
+    {
+        $this->linked();
+        $api = new FakeGateway([
+            'getService' => Fixtures::service([], $this->ref()),
+            'listImages' => self::IMAGES,
+            'reinstall' => Fixtures::action('reinstall'),
+        ]);
+        $p = $this->provisioner($api);
+        $meta = ['customer_rebuild' => 'true'] + self::META;
+        foreach ([fn () => $p->adminAction(self::SERVICE, self::CLIENT, $meta, 'reinstall'), fn () => $p->clientAction(self::SERVICE, self::CLIENT, $meta, 'reinstall', 'ubuntu-24.04')] as $call) {
+            try {
+                $call();
+                $this->fail('expected a refusal');
+            } catch (ModuleException $e) {
+                $this->assertSame('cx_reinstall_off', $e->errorCode);
+            }
+        }
+        $this->assertSame([], $api->callsTo('reinstall'));
+        $view = $p->view(self::SERVICE, self::CLIENT, $meta, true);
+        $this->assertFalse($view['canReinstall']);
+        $this->assertTrue($view['canResetPassword'], 'a password reset is emailed, so it needs no key');
+        $this->assertSame([], $view['images']);
     }
 
     public function testAdminReinstallKeepsTheCurrentImage(): void
@@ -347,11 +538,11 @@ final class ProvisionerTest extends TestCase
         $this->linked();
         $api = new FakeGateway([
             'getService' => Fixtures::service([], $this->ref()),
-            'listImages' => [['id' => 'ubuntu-24.04', 'name' => 'Ubuntu 24.04']],
+            'listImages' => self::IMAGES,
             'reinstall' => Fixtures::action('reinstall'),
         ]);
-        $this->provisioner($api)->adminAction(self::SERVICE, self::CLIENT, 'reinstall');
-        $this->assertSame(['imageId' => 'ubuntu-24.04', 'hostname' => 'node1.acme.example'], $api->callsTo('reinstall')[0]['args'][1]);
+        $this->provisioner($api)->adminAction(self::SERVICE, self::CLIENT, ['ssh_key_ids' => self::KEYS[0]] + self::META, 'reinstall');
+        $this->assertSame(['imageId' => 'ubuntu-24.04', 'hostname' => 'node1.acme.example', 'sshKeyIds' => self::KEYS], $api->callsTo('reinstall')[0]['args'][1]);
     }
 
     public function testUnknownActionsAreRefusedWithoutACall(): void
@@ -377,7 +568,8 @@ final class ProvisionerTest extends TestCase
         $customer = $p->view(self::SERVICE, self::CLIENT, self::META, true);
         $this->assertTrue($customer['ready']);
         $this->assertTrue($customer['canPower']);
-        $this->assertFalse($customer['canRebuild']);
+        $this->assertFalse($customer['canReinstall']);
+        $this->assertFalse($customer['canResetPassword'], 'customer reinstall and reset are off for this package');
         $this->assertArrayNotHasKey('Clouduxe service id', $customer['fields']);
         $this->assertSame('203.0.113.10', explode(',', $customer['fields']['IPv4'])[0]);
         $this->assertSame('1.0 GB', $customer['usage']['used']);
@@ -398,7 +590,7 @@ final class ProvisionerTest extends TestCase
 
     public function testANeverOrderedServiceShowsNotSetUp(): void
     {
-        $view = $this->provisioner(new FakeGateway())->view(self::SERVICE, self::CLIENT, self::META, false);
+        $view = $this->provisioner(new FakeGateway(['listServicesByReference' => [], 'listOrdersByReference' => []]))->view(self::SERVICE, self::CLIENT, self::META, false);
         $this->assertFalse($view['ready']);
         $this->assertStringContainsString('Not ordered', (string) $view['message']);
     }

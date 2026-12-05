@@ -13,12 +13,16 @@ use Clouduxe\BillingModules\Blesta\BlestaRuntime;
 use Clouduxe\BillingModules\Blesta\BlestaStorage;
 use Clouduxe\BillingModules\Blesta\Provisioner;
 use Clouduxe\BillingModules\Core\ErrorCatalog;
+use Clouduxe\BillingModules\Core\FormToken;
 use Clouduxe\BillingModules\Core\Hostname;
 use Clouduxe\BillingModules\Core\ModuleException;
+use Clouduxe\BillingModules\Core\OptionChoice;
 use Clouduxe\BillingModules\Core\OrderSpec;
 use Clouduxe\BillingModules\Core\Outcome;
+use Clouduxe\BillingModules\Core\PanelAddress;
 use Clouduxe\BillingModules\Core\SdkGateway;
 use Clouduxe\BillingModules\Core\ServiceManager;
+use Clouduxe\BillingModules\Core\SshKeys;
 
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'bootstrap.php';
 
@@ -143,11 +147,18 @@ class Clouduxe extends Module
         $fields = new ModuleFields();
         $meta = (array) ($vars->meta ?? []);
 
+        // Plans come from the token the package uses: its own module row, or the first one while none is picked.
         $choices = [];
-        $rows = $this->getModuleRows();
-        if (!empty($rows)) {
+        $row = null;
+        $chosenRow = (int) ($vars->module_row ?? 0);
+        foreach ((array) $this->getModuleRows() as $r) {
+            if ($row === null || (int) ($r->id ?? 0) === $chosenRow) {
+                $row = $r;
+            }
+        }
+        if ($row !== null) {
             try {
-                $choices = $this->provisioner($rows[0])->planChoices();
+                $choices = $this->provisioner($row)->planChoices();
             } catch (\Throwable $e) {
                 $choices = [];
             }
@@ -166,6 +177,8 @@ class Clouduxe extends Module
         $fields->setField($plan);
 
         $this->textField($fields, 'image', 'Clouduxe.package.image', $meta['image'] ?? 'ubuntu-24.04');
+        $this->textField($fields, 'allowed_plans', 'Clouduxe.package.allowed_plans', $meta['allowed_plans'] ?? null);
+        $this->textField($fields, 'allowed_images', 'Clouduxe.package.allowed_images', $meta['allowed_images'] ?? null);
 
         $cycle = $fields->label(Language::_('Clouduxe.package.cycle', true), 'clouduxe_cycle');
         $cycleOptions = ['match' => Language::_('Clouduxe.package.cycle.match', true)];
@@ -185,6 +198,8 @@ class Clouduxe extends Module
         $rebuild->attach($fields->tooltip(Language::_('Clouduxe.package.customer_rebuild.tooltip', true)));
         $fields->setField($rebuild);
 
+        $this->textField($fields, 'ssh_key_ids', 'Clouduxe.package.ssh_key_ids', $meta['ssh_key_ids'] ?? null);
+
         return $fields;
     }
 
@@ -199,8 +214,23 @@ class Clouduxe extends Module
             'proxy_profile' => trim((string) ($meta['proxy_profile'] ?? '')),
             'proxy_ports' => trim((string) ($meta['proxy_ports'] ?? '')),
             'customer_rebuild' => ($meta['customer_rebuild'] ?? 'false') === 'true' ? 'true' : 'false',
+            'allowed_plans' => implode(', ', OptionChoice::list((string) ($meta['allowed_plans'] ?? ''))),
+            'allowed_images' => implode(', ', OptionChoice::list((string) ($meta['allowed_images'] ?? ''))),
+            'ssh_key_ids' => '',
         ];
         $errors = [];
+        foreach (['allowed_plans', 'allowed_images'] as $list) {
+            foreach (OptionChoice::list($clean[$list]) as $id) {
+                if (preg_match('/\A[A-Za-z0-9._-]{1,100}\z/', $id) !== 1) {
+                    $errors['meta[' . $list . ']'] = ['valid' => Language::_('Clouduxe.!error.meta[' . $list . '].valid', true)];
+                }
+            }
+        }
+        try {
+            $clean['ssh_key_ids'] = implode(', ', SshKeys::parse((string) ($meta['ssh_key_ids'] ?? '')));
+        } catch (ModuleException $e) {
+            $errors['meta[ssh_key_ids]'] = ['valid' => $e->getMessage()];
+        }
         if (preg_match('/\A[A-Za-z0-9._-]{1,100}\z/', $clean['plan']) !== 1) {
             $errors['meta[plan]'] = ['valid' => Language::_('Clouduxe.!error.meta[plan].valid', true)];
         }
@@ -303,7 +333,8 @@ class Clouduxe extends Module
         if (($vars['use_module'] ?? 'false') === 'true') {
             $meta = $this->meta($package);
             $pricing = $this->pricing($package);
-            $done = $this->run('create', (int) ($vars['service_id'] ?? 0), static fn (Provisioner $p): Outcome => $p->create($vars, $meta, $pricing));
+            $types = $this->storedOptionTypes((int) ($vars['service_id'] ?? 0));
+            $done = $this->run('create', (int) ($vars['service_id'] ?? 0), static fn (Provisioner $p): Outcome => $p->create($vars, $meta, $pricing, $types));
             if ($done === null) {
                 return;
             }
@@ -311,18 +342,23 @@ class Clouduxe extends Module
         return Provisioner::fields($vars);
     }
 
-    /** A change of configurable options comes here: a new "plan" option becomes a plan change. */
+    /**
+     * A change of configurable options comes here: a "plan" option changed in this edit becomes a plan change. Any
+     * other edit sends nothing to Clouduxe.
+     */
     public function editService($package, $service, array $vars = null, $parent_package = null, $parent_service = null)
     {
         $vars = (array) $vars;
-        if (($vars['use_module'] ?? 'false') !== 'true') {
+        if (($vars['use_module'] ?? 'false') !== 'true' || !is_array($vars['configoptions'] ?? null)) {
             return null;
         }
-        $options = is_array($vars['configoptions'] ?? null) ? $vars['configoptions'] : $this->serviceOptions($service);
+        $new = $vars['configoptions'];
+        $old = $this->serviceOptions($service);
+        $types = $this->optionTypes($service);
         $meta = $this->meta($package);
         [$id, $client] = $this->ids($service);
-        $this->run('edit', $id, static function (Provisioner $p) use ($id, $client, $meta, $options): Outcome {
-            return $p->edit($id, $client, $meta, $options) ?? new Outcome('No change on Clouduxe.', '');
+        $this->run('edit', $id, static function (Provisioner $p) use ($id, $client, $meta, $new, $old, $types): Outcome {
+            return $p->edit($id, $client, $meta, $new, $old, $types) ?? new Outcome('No change on Clouduxe.', '');
         });
         return null;
     }
@@ -354,7 +390,8 @@ class Clouduxe extends Module
         [$id, $client] = $this->ids($service);
         $metaTo = $this->meta($package_to);
         $options = $this->serviceOptions($service);
-        $this->run('change_package', $id, static fn (Provisioner $p): Outcome => $p->changePackage($id, $client, $metaTo, $options));
+        $types = $this->optionTypes($service);
+        $this->run('change_package', $id, static fn (Provisioner $p): Outcome => $p->changePackage($id, $client, $metaTo, $options, $types));
         return null;
     }
 
@@ -384,10 +421,15 @@ class Clouduxe extends Module
     public function tabActions($package, $service, array $get = null, array $post = null, array $files = null)
     {
         [$id, $client] = $this->ids($service);
+        $meta = $this->meta($package);
         $name = (string) (($post ?? [])['action'] ?? '');
         if ($name !== '') {
-            if (in_array($name, Provisioner::ADMIN_ACTIONS, true)) {
-                $done = $this->run('admin:' . $name, $id, static fn (Provisioner $p): Outcome => $p->adminAction($id, $client, $name));
+            if (!$this->formTokenValid($id, $post)) {
+                $this->Input->setErrors(['action' => ['valid' => Language::_('Clouduxe.!error.form_token', true)]]);
+            } elseif ($name === 'confirm_address') {
+                $this->confirmAddress();
+            } elseif (in_array($name, Provisioner::ADMIN_ACTIONS, true)) {
+                $done = $this->run('admin:' . $name, $id, static fn (Provisioner $p): Outcome => $p->adminAction($id, $client, $meta, $name));
                 if ($done !== null) {
                     $this->setMessage('success', $done->adminMessage);
                 }
@@ -404,7 +446,9 @@ class Clouduxe extends Module
         $meta = $this->meta($package);
         $name = (string) (($post ?? [])['action'] ?? '');
         if ($name !== '') {
-            if (in_array($name, Provisioner::CLIENT_ACTIONS, true)) {
+            if (!$this->formTokenValid($id, $post)) {
+                $this->Input->setErrors(['action' => ['valid' => Language::_('Clouduxe.!error.form_token.client', true)]]);
+            } elseif (in_array($name, Provisioner::CLIENT_ACTIONS, true)) {
                 $image = is_string($post['image'] ?? null) ? trim($post['image']) : '';
                 $done = $this->run('client:' . $name, $id, static fn (Provisioner $p): Outcome => $p->clientAction($id, $client, $meta, $name, $image), true);
                 if ($done !== null && $done->customerMessage !== '') {
@@ -447,7 +491,51 @@ class Clouduxe extends Module
         $runtime = new BlestaRuntime($storage, function (string $url, string $data, string $direction, bool $success): void {
             $this->log($url, $data, $direction, $success);
         });
-        return new Provisioner(new ServiceManager($gateway, $storage), $runtime, $storage->installId());
+        // Changes on Clouduxe pause while this Blesta runs at another address than the one the module recorded.
+        $guard = static function () use ($storage): void {
+            PanelAddress::guard($storage->panelAddress(), self::companyAddress(), static function (string $a) use ($storage): void {
+                $storage->recordPanelAddress($a);
+            }, Language::_('Clouduxe.confirm_address.how', true));
+        };
+        return new Provisioner(new ServiceManager($gateway, $storage, $guard), $runtime, $storage->installId());
+    }
+
+    /** The company's hostname as Blesta knows it, or an empty string. */
+    private static function companyAddress(): string
+    {
+        $company = Configure::get('Blesta.company');
+        return is_object($company) && is_string($company->hostname ?? null) ? $company->hostname : '';
+    }
+
+    /** "This Blesta moved": records the current address, so changes on Clouduxe run again. Never on a copy. */
+    private function confirmAddress(): void
+    {
+        $now = PanelAddress::normalize(self::companyAddress());
+        if ($now === '') {
+            $this->Input->setErrors(['action' => ['valid' => Language::_('Clouduxe.!error.confirm_address', true)]]);
+            return;
+        }
+        $this->storage()->recordPanelAddress($now);
+        $this->setMessage('success', Language::_('Clouduxe.confirm_address.done', true, $now));
+    }
+
+    /** The module's own form token for a service's tab, bound to the visitor's session. */
+    private function formToken(int $serviceId): string
+    {
+        try {
+            return FormToken::make($this->storage()->formSecret(), (string) session_id(), 'blesta:' . $serviceId);
+        } catch (\Throwable $e) {
+            return '';
+        }
+    }
+
+    private function formTokenValid(int $serviceId, ?array $post): bool
+    {
+        try {
+            return FormToken::verify($this->storage()->formSecret(), (string) session_id(), 'blesta:' . $serviceId, ($post ?? [])[FormToken::FIELD] ?? null);
+        } catch (\Throwable $e) {
+            return false;
+        }
     }
 
     /**
@@ -527,15 +615,16 @@ class Clouduxe extends Module
 
     private function tabView(string $template, $service, $package, bool $customer): string
     {
-        $data = ['ready' => false, 'message' => null, 'status' => '', 'fields' => [], 'canPower' => false, 'canRebuild' => false, 'images' => [], 'usage' => null];
+        $data = ['ready' => false, 'message' => null, 'status' => '', 'fields' => [], 'canPower' => false, 'canReinstall' => false, 'canResetPassword' => false, 'images' => [], 'usage' => null];
+        [$id, $client] = $this->ids($service);
         try {
-            [$id, $client] = $this->ids($service);
             $data = $this->provisioner()->view($id, $client, $this->meta($package), $customer, true);
         } catch (ModuleException $e) {
             $data['message'] = $customer ? $e->customerMessage : $e->getMessage();
         } catch (\Throwable $e) {
             $data['message'] = $customer ? ErrorCatalog::CUSTOMER_GENERIC : Language::_('Clouduxe.!error.unexpected', true);
         }
+        $data['formToken'] = $this->formToken($id);
         $this->view = $this->makeView($template);
         $this->view->set('cx', $data);
         return $this->view->fetch();
@@ -602,6 +691,29 @@ class Clouduxe extends Module
             $out[] = ['id' => $p->id ?? null, 'term' => $p->term ?? null, 'period' => $p->period ?? null];
         }
         return $out;
+    }
+
+    /** @return array<string, string> the service's configurable options: option name => option type */
+    private function optionTypes($service): array
+    {
+        $out = [];
+        foreach ((array) ($service->options ?? []) as $o) {
+            if (isset($o->option_name)) {
+                $out[(string) $o->option_name] = (string) ($o->option_type ?? '');
+            }
+        }
+        return $out;
+    }
+
+    /** @return array<string, string> the stored service's option types, for an activation (whose $vars carry none) */
+    private function storedOptionTypes(int $serviceId): array
+    {
+        if ($serviceId < 1) {
+            return [];
+        }
+        Loader::loadModels($this, ['Services']);
+        $service = $this->Services->get($serviceId);
+        return $service ? $this->optionTypes($service) : [];
     }
 
     /** @return array<string, string> the service's configurable options, by option name */

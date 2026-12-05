@@ -43,6 +43,7 @@
         <?php
         $this->Form->create();
         $this->Form->fieldHidden('action', $action);
+        $this->Form->fieldHidden('cx_token', (string) ($cx['formToken'] ?? ''));
         ?>
         <button type="submit" class="btn btn-block <?php echo $this->Html->safe($class); ?>">
             <i class="<?php echo $this->Html->safe($icon); ?>"></i> <?php $this->_('Clouduxe.action.' . $action); ?>
@@ -53,14 +54,15 @@
 </div>
 <?php } ?>
 
-<?php if (!empty($cx['canRebuild'])) { ?>
+<?php if (!empty($cx['canReinstall']) || !empty($cx['canResetPassword'])) { ?>
 <hr>
 <div class="row">
-    <?php if (!empty($cx['images'])) { ?>
+    <?php if (!empty($cx['canReinstall']) && !empty($cx['images'])) { ?>
     <div class="col-md-6">
         <?php
         $this->Form->create();
         $this->Form->fieldHidden('action', 'reinstall');
+        $this->Form->fieldHidden('cx_token', (string) ($cx['formToken'] ?? ''));
         ?>
         <div class="form-group">
             <label for="clouduxe_image"><?php $this->_('Clouduxe.action.reinstall_image'); ?></label>
@@ -73,10 +75,12 @@
         <?php $this->Form->end(); ?>
     </div>
     <?php } ?>
+    <?php if (!empty($cx['canResetPassword'])) { ?>
     <div class="col-md-6">
         <?php
         $this->Form->create();
         $this->Form->fieldHidden('action', 'reset_password');
+        $this->Form->fieldHidden('cx_token', (string) ($cx['formToken'] ?? ''));
         ?>
         <p><?php $this->_('Clouduxe.action.reset_password_note'); ?></p>
         <button type="submit" class="btn btn-light">
@@ -84,5 +88,6 @@
         </button>
         <?php $this->Form->end(); ?>
     </div>
+    <?php } ?>
 </div>
 <?php } ?>

@@ -31,13 +31,14 @@
         'restart' => ['bi bi-arrow-clockwise', 'btn-outline-secondary', !empty($cx['canPower'])],
         'shutdown' => ['bi bi-stop-fill', 'btn-outline-secondary', !empty($cx['canPower'])],
         'poweroff' => ['bi bi-power', 'btn-outline-danger', !empty($cx['canPower'])],
-        'reinstall' => ['bi bi-arrow-repeat', 'btn-outline-danger', !empty($cx['canRebuild'])],
-        'reset_password' => ['bi bi-key', 'btn-outline-secondary', !empty($cx['canRebuild'])],
+        'reinstall' => ['bi bi-arrow-repeat', 'btn-outline-danger', !empty($cx['canReinstall'])],
+        'reset_password' => ['bi bi-key', 'btn-outline-secondary', !empty($cx['canResetPassword'])],
         'refresh' => ['bi bi-arrow-counterclockwise', 'btn-outline-secondary', true],
     ];
     foreach ($actions as $action => [$icon, $class, $enabled]) {
         $this->Form->create(null, ['class' => 'd-inline disable-on-submit']);
         $this->Form->fieldHidden('action', $action);
+        $this->Form->fieldHidden('cx_token', (string) ($cx['formToken'] ?? ''));
         ?>
         <button type="submit" class="btn btn-sm <?php echo $this->Html->safe($class); ?>"<?php echo $enabled ? '' : ' disabled="disabled"'; ?>>
             <i class="<?php echo $this->Html->safe($icon); ?> me-1"></i><?php $this->_('Clouduxe.action.' . $action); ?>
@@ -48,3 +49,16 @@
     ?>
 </div>
 <p class="form-text mt-2 mb-0"><?php $this->_('Clouduxe.action.reset_password_note'); ?></p>
+<?php if (empty($cx['canReinstall'])) { ?>
+<p class="form-text mt-1 mb-0"><?php $this->_('Clouduxe.action.reinstall_off'); ?></p>
+<?php } ?>
+
+<h6 class="form-section-header mt-3"><?php $this->_('Clouduxe.confirm_address.heading'); ?></h6>
+<?php
+$this->Form->create(null, ['class' => 'd-inline disable-on-submit']);
+$this->Form->fieldHidden('action', 'confirm_address');
+$this->Form->fieldHidden('cx_token', (string) ($cx['formToken'] ?? ''));
+?>
+<p class="form-text mb-1"><?php $this->_('Clouduxe.confirm_address.note'); ?></p>
+<button type="submit" class="btn btn-sm btn-outline-secondary"><?php $this->_('Clouduxe.action.confirm_address'); ?></button>
+<?php $this->Form->end(); ?>

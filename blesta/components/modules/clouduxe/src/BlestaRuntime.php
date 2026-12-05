@@ -14,9 +14,9 @@ final class BlestaRuntime implements Panel
     {
     }
 
-    public function clientServiceIds(int $clientId, int $excludeServiceId): array
+    public function clientServiceIds(int $clientId, int $excludeServiceId, bool $includeSuspended = false): array
     {
-        return $this->storage->clientServiceIds($clientId, $excludeServiceId);
+        return $this->storage->clientServiceIds($clientId, $excludeServiceId, $includeSuspended);
     }
 
     public function log(string $action, array $data, string $response, bool $success): void

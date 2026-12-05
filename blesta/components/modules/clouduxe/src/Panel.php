@@ -8,11 +8,12 @@ namespace Clouduxe\BillingModules\Blesta;
 interface Panel
 {
     /**
-     * The ids of the client's other active services whose package uses this module.
+     * The ids of the client's other active services whose package uses this module; with $includeSuspended also the
+     * suspended ones.
      *
      * @return list<int>
      */
-    public function clientServiceIds(int $clientId, int $excludeServiceId): array;
+    public function clientServiceIds(int $clientId, int $excludeServiceId, bool $includeSuspended = false): array;
 
     /**
      * Writes one entry to Blesta's module log. $data is already scrubbed of secrets.

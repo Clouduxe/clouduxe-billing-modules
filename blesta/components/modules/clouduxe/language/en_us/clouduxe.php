@@ -35,9 +35,15 @@ $lang['Clouduxe.row_meta.api_key.edit_help'] = 'Leave empty to keep the saved to
 
 // Packages
 $lang['Clouduxe.package.plan'] = 'Plan';
-$lang['Clouduxe.package.plan.tooltip'] = 'The Clouduxe plan to order. The plan sets the region. A configurable option named "plan" overrides it per order.';
+$lang['Clouduxe.package.plan.tooltip'] = 'The Clouduxe plan to order. The plan sets the region. A drop-down or radio configurable option named "plan" overrides it per order, but only with a value on the allowed plans list.';
 $lang['Clouduxe.package.image'] = 'Operating system';
-$lang['Clouduxe.package.image.tooltip'] = 'The image id for new servers, such as ubuntu-24.04. A configurable option named "os" overrides it. Leave empty for a proxy.';
+$lang['Clouduxe.package.image.tooltip'] = 'The image id for new servers, such as ubuntu-24.04. A drop-down or radio configurable option named "os" overrides it, but only with a value on the allowed images list. Leave empty for a proxy.';
+$lang['Clouduxe.package.allowed_plans'] = 'Allowed plans';
+$lang['Clouduxe.package.allowed_plans.tooltip'] = 'Plan ids a "plan" configurable option may pick, separated by commas. Leave empty when the package has no "plan" option: any value it sends is then refused.';
+$lang['Clouduxe.package.allowed_images'] = 'Allowed images';
+$lang['Clouduxe.package.allowed_images.tooltip'] = 'Image ids an "os" configurable option may pick, separated by commas. Leave empty when the package has no "os" option: any value it sends is then refused.';
+$lang['Clouduxe.package.ssh_key_ids'] = 'SSH key ids for reinstall';
+$lang['Clouduxe.package.ssh_key_ids.tooltip'] = 'Ids of SSH keys saved in your Clouduxe account, separated by commas (at most 10). A reinstall puts these keys on the server. Reinstall stays off until at least one key is set, because a reinstall sets a new root password that nobody receives.';
 $lang['Clouduxe.package.cycle'] = 'Billing cycle';
 $lang['Clouduxe.package.cycle.match'] = 'Match the service\'s term';
 $lang['Clouduxe.package.cycle.months'] = '%1$s month(s)';
@@ -77,6 +83,12 @@ $lang['Clouduxe.action.reinstall_warning'] = 'Reinstalling erases everything on 
 $lang['Clouduxe.action.reset_password'] = 'Reset root password';
 $lang['Clouduxe.action.reset_password_note'] = 'The new password is sent by email. It is never shown here.';
 $lang['Clouduxe.action.refresh'] = 'Refresh details';
+$lang['Clouduxe.action.reinstall_off'] = 'Reinstall is off: set SSH key ids for reinstall on the package to turn it on (Linux images only).';
+$lang['Clouduxe.action.confirm_address'] = 'Confirm panel moved';
+$lang['Clouduxe.confirm_address.heading'] = 'Panel address';
+$lang['Clouduxe.confirm_address.note'] = 'Changes on Clouduxe pause when this Blesta runs at a new address. If you moved Blesta, confirm it here. Never confirm on a copy or a test install: give a copy its own test API token instead.';
+$lang['Clouduxe.confirm_address.how'] = 'Use "Confirm panel moved" on a Clouduxe service\'s Actions tab.';
+$lang['Clouduxe.confirm_address.done'] = 'Clouduxe changes now run from %1$s.';
 
 // Errors
 $lang['Clouduxe.!error.install'] = 'The Clouduxe module could not create its tables (clouduxe_services and clouduxe_settings). Check that the database user may create tables.';
@@ -92,5 +104,10 @@ $lang['Clouduxe.!error.origin_ip.valid'] = 'Enter the IPv4 address of your serve
 $lang['Clouduxe.!error.origin_port.valid'] = 'Enter the port of your server that the proxy should protect (1 to 65535).';
 $lang['Clouduxe.!error.hostname.valid'] = 'Enter a full hostname, such as server1.example.com.';
 $lang['Clouduxe.!error.action.valid'] = 'Unknown action.';
+$lang['Clouduxe.!error.form_token'] = 'This form has expired. Reload the page and try again.';
+$lang['Clouduxe.!error.form_token.client'] = 'This page has expired. Reload it and try again.';
+$lang['Clouduxe.!error.confirm_address'] = 'Blesta did not report this company\'s hostname, so the address could not be recorded.';
+$lang['Clouduxe.!error.meta[allowed_plans].valid'] = 'Allowed plans must be plan ids separated by commas.';
+$lang['Clouduxe.!error.meta[allowed_images].valid'] = 'Allowed images must be image ids separated by commas, such as ubuntu-24.04, debian-12.';
 $lang['Clouduxe.!error.boot'] = 'Clouduxe: the module could not start. Check that the module files are complete.';
 $lang['Clouduxe.!error.unexpected'] = 'Clouduxe: an unexpected error. See the module log.';

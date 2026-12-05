@@ -10,6 +10,7 @@ use Clouduxe\BillingModules\Core\ErrorCatalog;
 use Clouduxe\BillingModules\Core\FormToken;
 use Clouduxe\BillingModules\Core\LinkState;
 use Clouduxe\BillingModules\Core\ModuleException;
+use Clouduxe\BillingModules\Core\PanelAddress;
 use Clouduxe\BillingModules\Core\PanelRef;
 use Clouduxe\BillingModules\Core\ServiceManager;
 use Clouduxe\BillingModules\Core\Tests\Support\FakeGateway;
@@ -73,7 +74,14 @@ final class ProvisionerTest extends TestCase
 
     private function orderApi(): FakeGateway
     {
-        return new FakeGateway(['listServicesByReference' => [], 'listOrdersByReference' => [], 'createOrder' => Fixtures::order('paid', Fixtures::SERVICE_ID, $this->ref())]);
+        return new FakeGateway(['listServicesByReference' => [], 'listOrdersByReference' => [], 'getPlan' => fn (string $id): array => self::plan($id), 'createOrder' => Fixtures::order('paid', Fixtures::SERVICE_ID, $this->ref())]);
+    }
+
+    /** Plans as Clouduxe answers getPlan: the type comes from the id's first word; "mystery" has none. */
+    private static function plan(string $id): array
+    {
+        $type = explode('-', $id)[0];
+        return ['object' => 'plan', 'id' => $id] + (in_array($type, ['vps', 'dedicated', 'proxy'], true) ? ['type' => $type] : []);
     }
 
     private function token(int $packageId = self::PACKAGE, string $session = self::SESSION): string
@@ -104,6 +112,7 @@ final class ProvisionerTest extends TestCase
         $api = new FakeGateway([
             'listServicesByReference' => [],
             'listOrdersByReference' => [],
+            'getPlan' => fn (string $id): array => self::plan($id),
             'createOrder#seq' => [FakeGateway::fail('createOrder', ApiFailure::CONNECTION, null), Fixtures::order('paid', Fixtures::SERVICE_ID, $this->ref())],
             'getService' => Fixtures::service([], $this->ref()),
         ]);
@@ -184,9 +193,35 @@ final class ProvisionerTest extends TestCase
         }
     }
 
+    public function testThePlanMustBeOfTheKindThePackageIsSetUpAs(): void
+    {
+        foreach ([
+            'a proxy plan on a server package' => [['plan' => 'proxy-game'] + self::VARS, 'proxy'],
+            'an unknown plan on a server package' => [['plan' => 'mystery'] + self::VARS, 'unknown'],
+            'a server plan on a proxy package' => [['plan' => 'vps-nvme-4-mumbai'] + self::PROXY_VARS, 'vps'],
+        ] as $case => [$vars, $type]) {
+            $api = $this->proxySetup();
+            try {
+                $this->provisioner($api)->create(self::PACKAGE, self::CUSTOMER, $vars, 'node1.acme.example', '203.0.113.10', '27015');
+                $this->fail('expected a refusal: ' . $case);
+            } catch (ModuleException $e) {
+                $this->assertSame('cx_plan_type_mismatch', $e->errorCode, $case);
+                $this->assertStringContainsString($type, $e->getMessage());
+            }
+            $this->assertSame([], $api->callsTo('createOrder'), $case);
+        }
+        // And the matching kinds are ordered.
+        foreach ([['plan' => 'dedicated-epyc-64'] + self::VARS, self::PROXY_VARS] as $vars) {
+            $this->setUp();
+            $api = $this->proxySetup();
+            $this->provisioner($api)->create(self::PACKAGE, self::CUSTOMER, $vars, 'node1.acme.example', '203.0.113.10', '27015');
+            $this->assertCount(1, $api->callsTo('createOrder'));
+        }
+    }
+
     public function testASingleLabelDomainFallsBackToTheHostnameDomain(): void
     {
-        $spec = $this->provisioner(new FakeGateway())->spec(self::PACKAGE, self::CUSTOMER, self::VARS, 'node1');
+        $spec = $this->provisioner($this->orderApi())->spec(self::PACKAGE, self::CUSTOMER, self::VARS, 'node1');
         $this->assertSame('srv345.servers.example.net', $spec->hostname);
     }
 
@@ -214,6 +249,7 @@ final class ProvisionerTest extends TestCase
             'getService' => fn (string $id): array => $services[$id],
             'listServicesByReference' => [],
             'listOrdersByReference' => [],
+            'getPlan' => fn (string $id): array => self::plan($id),
             'createOrder' => Fixtures::order('paid', null, $this->ref()),
         ]);
     }
@@ -348,8 +384,49 @@ final class ProvisionerTest extends TestCase
         $out = $p->update(self::PACKAGE, self::CUSTOMER, ['plan' => 'vps-nvme-8-mumbai'] + self::VARS, ['package' => 1]);
         $this->assertCount(1, $api->callsTo('changePlan'), 'a plan change already waiting is not sent again');
         $this->assertStringContainsString('Nothing new was sent', (string) $out?->adminMessage);
-        $p->update(self::PACKAGE, self::CUSTOMER, self::VARS, ['package' => 1]);
+        $out = $p->update(self::PACKAGE, self::CUSTOMER, self::VARS, ['package' => 1]);
         $this->assertCount(1, $api->callsTo('changePlan'), 'the service is still on vps-nvme-4-mumbai');
+        $this->assertStringContainsString('nothing was changed', (string) $out?->adminMessage, 'a package change that changes nothing says so plainly');
+        $this->assertStringContainsString('check the new package\'s Plan setting', (string) $out?->adminMessage);
+    }
+
+    public function testAPackageChangeWhoseNameOnServerDisagreesIsRefusedAndOneThatAgreesRuns(): void
+    {
+        $this->linked();
+        $api = $this->planApi();
+        $p = $this->provisioner($api);
+        try {
+            // Clientexec names the new plan in name_on_server, but the variables still hold the old package's plan.
+            $p->update(self::PACKAGE, self::CUSTOMER, self::VARS, ['package' => 1], 'vps-nvme-8-mumbai');
+            $this->fail('expected a refusal');
+        } catch (ModuleException $e) {
+            $this->assertSame('cx_plan_mismatch', $e->errorCode);
+            $this->assertStringContainsString('vps-nvme-8-mumbai', $e->getMessage());
+            $this->assertStringNotContainsString('Already on', $e->getMessage());
+        }
+        $this->assertSame([], $api->calls, 'refused before anything is read or sent');
+        $p->update(self::PACKAGE, self::CUSTOMER, ['plan' => 'vps-nvme-8-mumbai'] + self::VARS, ['package' => 1], 'vps-nvme-8-mumbai');
+        $this->assertCount(1, $api->callsTo('changePlan'), 'when the two agree, the change runs');
+        $p->update(self::PACKAGE, self::CUSTOMER, ['plan' => 'vps-nvme-8-mumbai'] + self::VARS, ['package' => 1], '');
+        $this->assertCount(1, $api->callsTo('changePlan'), 'an empty name_on_server leaves the Plan setting in charge');
+    }
+
+    public function testAPasswordChangeInTheSameUpdateSaysThePlanPartRanAndNamesNoSupplier(): void
+    {
+        $this->linked();
+        $api = $this->planApi();
+        try {
+            $this->provisioner($api)->update(self::PACKAGE, self::CUSTOMER, ['plan' => 'vps-nvme-8-mumbai'] + self::VARS, ['package' => 1, 'password' => 'hunter2-new']);
+            $this->fail('expected a refusal');
+        } catch (ModuleException $e) {
+            $this->assertSame('cx_password_not_sent', $e->errorCode);
+            $this->assertStringContainsString('package change in this update was handled', $e->getMessage());
+            foreach ([$e->getMessage(), $e->customerMessage] as $text) {
+                $this->assertStringNotContainsString('Clouduxe', $text);
+                $this->assertStringNotContainsString('hunter2', $text);
+            }
+        }
+        $this->assertCount(1, $api->callsTo('changePlan'));
     }
 
     public function testADowngradeIsRefusedWithMoveItBack(): void
@@ -378,6 +455,9 @@ final class ProvisionerTest extends TestCase
         } catch (ModuleException $e) {
             $this->assertSame('cx_password_not_sent', $e->errorCode);
             $this->assertStringNotContainsString('hunter2', $e->getMessage());
+            $this->assertStringNotContainsString('Clouduxe', $e->getMessage(), 'a password change may be seen by anyone: it names no supplier');
+            $this->assertStringNotContainsString('Clouduxe', $e->customerMessage);
+            $this->assertStringNotContainsString('package change', $e->getMessage(), 'no package change ran');
         }
         $this->assertSame([], $api->callsTo('resetPasswordByEmail'));
         $this->assertSame([], $api->callsTo('changePlan'));
@@ -605,7 +685,49 @@ final class ProvisionerTest extends TestCase
 
         $this->store->put($this->ref(), new LinkState(Fixtures::ORDER_ID, Fixtures::SERVICE_ID, null, true));
         $api = new FakeGateway(['getService' => Fixtures::service(['metadata' => $this->ref()->metadata() + ['panelSuspended' => '1']], $this->ref())]);
-        $this->assertSame(['UnSuspend', 'Delete'], $this->provisioner($api)->availableActions(self::PACKAGE, self::CUSTOMER, self::VARS, self::ADDRESS));
+        $this->assertSame(['UnSuspend', 'Suspend', 'PowerOff', 'Delete'], $this->provisioner($api)->availableActions(self::PACKAGE, self::CUSTOMER, self::VARS, self::ADDRESS), 'marked suspended but still running: Suspend and PowerOff stay');
+
+        $stopped = Fixtures::service(['metadata' => $this->ref()->metadata() + ['panelSuspended' => '1'], 'server' => ['powerState' => 'stopped'] + Fixtures::service()['server']], $this->ref());
+        $api = new FakeGateway(['getService' => $stopped]);
+        $this->assertSame(['UnSuspend', 'Delete'], $this->provisioner($api)->availableActions(self::PACKAGE, self::CUSTOMER, self::VARS, self::ADDRESS), 'confirmed stopped: only UnSuspend and Delete');
+    }
+
+    public function testAfterAFailedSuspendTheAdminCanStillSuspendAndPowerOff(): void
+    {
+        $this->linked();
+        $running = Fixtures::service([], $this->ref());
+        $marked = Fixtures::service(['metadata' => $this->ref()->metadata() + ['panelSuspended' => '1']], $this->ref());
+        $api = new FakeGateway([
+            'getService#seq' => [$running, $marked, $marked, $marked, $marked],
+            'updateService' => $marked,
+            'power' => fn (string $id, string $action): array => Fixtures::action($action),
+            'getAction#seq' => [Fixtures::action('power_off', 'failed'), Fixtures::action('power_off', 'succeeded')],
+        ]);
+        $p = $this->provisioner($api);
+        try {
+            $p->suspend(self::PACKAGE, self::CUSTOMER);
+            $this->fail('the failed power-off must fail the suspend');
+        } catch (ModuleException $e) {
+            $this->assertSame('cx_suspend_failed', $e->errorCode);
+        }
+        $actions = $p->availableActions(self::PACKAGE, self::CUSTOMER, self::VARS, self::ADDRESS);
+        $this->assertContains('Suspend', $actions);
+        $this->assertContains('PowerOff', $actions);
+        $this->assertContains('UnSuspend', $actions);
+
+        // The admin runs Suspend again: it powers off and succeeds.
+        $p->suspend(self::PACKAGE, self::CUSTOMER);
+        $this->assertCount(2, $api->callsTo('power'));
+        $this->assertCount(1, $api->callsTo('updateService'), 'the mark is not written twice');
+        $p->adminAction(self::PACKAGE, self::CUSTOMER, self::VARS, 'PowerOff');
+        $this->assertSame('poweroff', end($api->calls)['args'][1], 'the admin\'s PowerOff runs while marked suspended');
+    }
+
+    public function testAMarkedServerStillBeingBuiltOffersSuspendButNotPowerOff(): void
+    {
+        $this->store->put($this->ref(), new LinkState(Fixtures::ORDER_ID, Fixtures::SERVICE_ID, null, true));
+        $api = new FakeGateway(['getService' => Fixtures::service(['status' => 'provisioning', 'metadata' => $this->ref()->metadata() + ['panelSuspended' => '1']], $this->ref())]);
+        $this->assertSame(['UnSuspend', 'Suspend', 'Delete'], $this->provisioner($api)->availableActions(self::PACKAGE, self::CUSTOMER, self::VARS, self::ADDRESS));
     }
 
     // ---------------------------------------------------------------------------------------------------------------
@@ -655,10 +777,51 @@ final class ProvisionerTest extends TestCase
         $this->provisioner(new FakeGateway())->confirmMoved('  ');
     }
 
+    public function testAnEmptyAddressPausesEveryChangeAndRecordsNothing(): void
+    {
+        $this->linked();
+        $this->address = '';
+        $api = new FakeGateway(['getService' => Fixtures::service([], $this->ref()), 'power' => Fixtures::action('restart')]);
+        try {
+            $this->provisioner($api)->adminAction(self::PACKAGE, self::CUSTOMER, self::VARS, 'Restart');
+            $this->fail('expected a pause');
+        } catch (ModuleException $e) {
+            $this->assertSame('cx_panel_moved', $e->errorCode);
+            $this->assertStringContainsString('Clientexec URL', $e->getMessage());
+        }
+        $this->assertSame([], $api->callsTo('power'));
+        $this->assertSame([], $this->panel->recorded);
+        $this->assertSame('', Provisioner::address('  ', 'web1:/srv/ce'), 'no URL setting: no address');
+    }
+
+    public function testTheAddressJoinsTheUrlSettingAndWhereThePluginRuns(): void
+    {
+        $here = Provisioner::address('https://www.Billing.example.com/', 'web1:/srv/ce/plugins/server/clouduxe');
+        $this->assertSame('billing.example.com on web1:/srv/ce/plugins/server/clouduxe', $here);
+        // A database copy carries the URL setting, but not the machine or folder it runs in.
+        $this->assertNotSame(PanelAddress::normalize($here), PanelAddress::normalize(Provisioner::address('https://billing.example.com', 'staging:/srv/ce/plugins/server/clouduxe')));
+        $this->assertNotSame(PanelAddress::normalize($here), PanelAddress::normalize(Provisioner::address('https://billing.example.com', 'web1:/srv/ce-copy/plugins/server/clouduxe')));
+        $this->assertSame('', Provisioner::address('https://billing.example.com', ''), 'no host name: no address, so changes pause');
+        $this->assertSame('', Provisioner::address('', 'web1:/srv/ce/plugins/server/clouduxe'), 'no URL setting: no address');
+
+        // So a copy whose URL setting was not changed still pauses.
+        $this->linked();
+        $this->panel->address = PanelAddress::normalize($here);
+        $this->address = Provisioner::address('https://billing.example.com', 'staging:/srv/ce/plugins/server/clouduxe');
+        $api = new FakeGateway(['getService' => Fixtures::service([], $this->ref()), 'terminate' => Fixtures::action('terminate')]);
+        try {
+            $this->provisioner($api)->delete(self::PACKAGE, self::CUSTOMER);
+            $this->fail('expected a pause');
+        } catch (ModuleException $e) {
+            $this->assertSame('cx_panel_moved', $e->errorCode);
+        }
+        $this->assertSame([], $api->callsTo('terminate'));
+    }
+
     // ---------------------------------------------------------------------------------------------------------------
     // Views and logs
 
-    public function testCustomerViewHasNoClouduxeIdsAndAdminViewDoes(): void
+    public function testNeitherViewShowsClouduxeIds(): void
     {
         $this->linked();
         $api = new FakeGateway(['getService' => Fixtures::service([], $this->ref()), 'getUsage' => ['inboundBytes' => 1073741824, 'outboundBytes' => 0, 'allowanceBytes' => null, 'periodEnd' => '2026-12-31']]);
@@ -671,7 +834,12 @@ final class ProvisionerTest extends TestCase
         $this->assertArrayNotHasKey('Clouduxe service id', $customer['fields']);
         $this->assertSame('1.0 GB', $customer['usage']['used']);
         $admin = $p->view(self::PACKAGE, self::CUSTOMER, self::VARS, false);
-        $this->assertSame(Fixtures::SERVICE_ID, $admin['fields']['Clouduxe service id']);
+        // The admin tab is open to any staff member who can see the client: it shows what the customer sees, plus
+        // the reinstall note, and no Clouduxe ids or billing dates.
+        $this->assertArrayNotHasKey('Clouduxe service id', $admin['fields']);
+        $this->assertNotContains(Fixtures::SERVICE_ID, $admin['fields']);
+        $this->assertSame('203.0.113.10', explode(',', $admin['fields']['IPv4'])[0]);
+        $this->assertArrayHasKey('Reinstall', $admin['fields']);
     }
 
     public function testAViewNeverThrowsAndShowsTheCustomerOnlySafeText(): void

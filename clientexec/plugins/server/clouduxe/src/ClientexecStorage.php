@@ -12,8 +12,8 @@ use Illuminate\Database\Capsule\Manager as Db;
 
 /**
  * The plugin's own storage in the Clientexec database, through Clientexec's query builder (imported as Db, as the
- * Clientexec plugin developer kit shows). The kit has no install step: the two tables are made with
- * CREATE TABLE IF NOT EXISTS on first use, and never dropped.
+ * Clientexec plugin developer kit shows). The kit has no install step: the two tables are made on first use, only
+ * when information_schema says one is missing and never inside an open transaction, and they are never dropped.
  *  - clouduxe_links: each user package's LinkState (the Clouduxe order and service it is tied to, the panel
  *    suspension and the idempotency key generations), as JSON, and the customer it was saved for. It is a table of
  *    its own because a package custom field is edited by hand in the admin, and a stale copy would replay old keys;
@@ -29,10 +29,26 @@ final class ClientexecStorage implements LinkStore
 
     private static bool $ready = false;
 
+    /**
+     * Makes the two tables when information_schema says one is missing. CREATE TABLE commits any open transaction in
+     * MySQL, even with IF NOT EXISTS, so it never runs while Clientexec has one open: the call is refused instead,
+     * and the next call outside a transaction makes them.
+     */
     public static function ensureTables(): void
     {
         if (self::$ready) {
             return;
+        }
+        $found = Db::select(
+            'SELECT COUNT(*) AS n FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN (?, ?)',
+            [self::LINKS, self::SETTINGS],
+        );
+        if ((int) (((array) ($found[0] ?? []))['n'] ?? 0) === 2) {
+            self::$ready = true;
+            return;
+        }
+        if (Db::connection()->transactionLevel() > 0) {
+            throw new \RuntimeException('The Clouduxe plugin\'s tables are missing and cannot be made inside an open transaction. Run Test Connection on the Clouduxe server once to make them.');
         }
         Db::statement(
             'CREATE TABLE IF NOT EXISTS `' . self::LINKS . '` ('
@@ -77,15 +93,10 @@ final class ClientexecStorage implements LinkStore
     public function recordPanelAddress(string $address): void
     {
         self::ensureTables();
-        $value = substr($address, 0, 255);
-        Db::connection()->transaction(static function () use ($value): void {
-            $exists = Db::table(self::SETTINGS)->where('name', 'panel_address')->lockForUpdate()->first(['name']);
-            if ($exists === null) {
-                Db::table(self::SETTINGS)->insert(['name' => 'panel_address', 'value' => $value]);
-            } else {
-                Db::table(self::SETTINGS)->where('name', 'panel_address')->update(['value' => $value]);
-            }
-        });
+        Db::statement(
+            'INSERT INTO `' . self::SETTINGS . '` (`name`, `value`) VALUES (?, ?) ON DUPLICATE KEY UPDATE `value` = VALUES(`value`)',
+            ['panel_address', substr($address, 0, 255)],
+        );
     }
 
     public function load(PanelRef $ref): LinkState
@@ -100,6 +111,9 @@ final class ClientexecStorage implements LinkStore
         self::ensureTables();
         $id = (int) $ref->serviceId;
         $customer = $ref->clientId === null ? null : (int) $ref->clientId;
+        // The row is made first, outside the lock, so two first saves for one package never both insert: each then
+        // locks the one row, merges and updates it.
+        Db::statement('INSERT IGNORE INTO `' . self::LINKS . '` (`package_id`, `state`, `updated_at`) VALUES (?, ?, ?)', [$id, '{}', date('Y-m-d H:i:s')]);
         Db::connection()->transaction(static function () use ($id, $customer, $state): void {
             $row = Db::table(self::LINKS)->where('package_id', $id)->lockForUpdate()->first(['state']);
             $state->absorb(self::decode($row->state ?? null));
@@ -107,11 +121,7 @@ final class ClientexecStorage implements LinkStore
             if ($customer !== null && $customer > 0) {
                 $values['customer_id'] = $customer;
             }
-            if ($row === null) {
-                Db::table(self::LINKS)->insert(['package_id' => $id] + $values);
-            } else {
-                Db::table(self::LINKS)->where('package_id', $id)->update($values);
-            }
+            Db::table(self::LINKS)->where('package_id', $id)->update($values);
         });
     }
 
@@ -142,11 +152,8 @@ final class ClientexecStorage implements LinkStore
         if ($v !== null) {
             return $v;
         }
-        try {
-            Db::table(self::SETTINGS)->insert(['name' => $name, 'value' => $make()]);
-        } catch (\Throwable) {
-            // Another request stored it first: read back the one that landed.
-        }
+        // When another request stored it first, this insert is ignored and both read back the one that landed.
+        Db::statement('INSERT IGNORE INTO `' . self::SETTINGS . '` (`name`, `value`) VALUES (?, ?)', [$name, $make()]);
         $v = $this->setting($name);
         if ($v === null) {
             throw new \RuntimeException('The Clouduxe plugin could not store its settings.');

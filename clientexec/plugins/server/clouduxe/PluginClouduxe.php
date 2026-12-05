@@ -15,6 +15,7 @@ use Clouduxe\BillingModules\Clientexec\ClientexecStorage;
 use Clouduxe\BillingModules\Clientexec\Provisioner;
 use Clouduxe\BillingModules\Core\ErrorCatalog;
 use Clouduxe\BillingModules\Core\ModuleException;
+use Clouduxe\BillingModules\Core\PanelAddress;
 use Clouduxe\BillingModules\Core\Redactor;
 use Clouduxe\BillingModules\Core\SdkGateway;
 use Clouduxe\BillingModules\Core\ServiceManager;
@@ -179,7 +180,7 @@ class PluginClouduxe extends ServerPlugin
     {
         return $this->run('update', $args, static function (Provisioner $p, array $params): string {
             $changes = is_array($params['changes'] ?? null) ? $params['changes'] : [];
-            $outcome = $p->update(self::packageId($params), self::customerId($params), self::vars($params), $changes);
+            $outcome = $p->update(self::packageId($params), self::customerId($params), self::vars($params), $changes, is_scalar($params['package']['name_on_server'] ?? null) ? (string) $params['package']['name_on_server'] : '');
             return $outcome === null ? 'Clouduxe: nothing in this change is sent to Clouduxe.' : $outcome->adminMessage;
         }, $args);
     }
@@ -407,10 +408,10 @@ class PluginClouduxe extends ServerPlugin
         return is_array($params['package']['variables'] ?? null) ? $params['package']['variables'] : [];
     }
 
-    /** Clientexec's own address, as its settings give it. */
+    /** Clientexec's URL setting, plus where this copy of the plugin runs (see Provisioner::address). */
     private static function address(): string
     {
-        return (string) CE_Lib::getSoftwareURL();
+        return Provisioner::address((string) CE_Lib::getSoftwareURL(), PanelAddress::local(__DIR__));
     }
 
     /** What the form token is bound to: this login session. Empty outside a session, and then every token is refused. */

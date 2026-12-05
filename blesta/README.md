@@ -97,8 +97,9 @@ cancel it.
   that id: that is what keeps a retried order from being placed twice. A service added as Active with Use module
   ticked is refused with this message, and nothing is ordered.
 - **A retried activation is safe.** Each action sends an idempotency key made from your Blesta service id and the
-  action. If an answer is lost, the service stays pending and Blesta tries again: Clouduxe answers the first outcome
-  instead of ordering or charging twice. Before ordering, the module also looks for an order already made for the
+  action. If an answer is lost, the service stays pending and Blesta tries again on its next provisioning run, up to
+  its retry limit (after that, activate the service yourself): Clouduxe answers the first outcome instead of ordering
+  or charging twice. Before ordering, the module also looks for an order already made for the
   service and takes it over.
 - **Suspension is yours.** Clouduxe has no suspension you can set, so a Blesta suspension powers the server off and
   blocks your customer's controls. If Clouduxe suspends a service itself (an overdue invoice on your Clouduxe account),
@@ -126,7 +127,7 @@ Every error names what went wrong, the Clouduxe error code and a request id. Quo
 
 | Message | What to do |
 |---|---|
-| wallet credit does not cover this | Add credit in the Clouduxe panel. Blesta tries the pending service again. |
+| wallet credit does not cover this | Add credit in the Clouduxe panel. Blesta retries the pending service on its next run, up to its retry limit; after that, activate it yourself. |
 | Ordering through the API is switched off | Switch it on in the Clouduxe panel, API settings. |
 | The API token is missing a scope | Make a token with the scopes above and save it on the API token row. |
 | This plan is sold out | Pick another plan or region, or try later. |

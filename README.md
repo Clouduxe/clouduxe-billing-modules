@@ -19,7 +19,7 @@ the Clouduxe API, and shows your customers their server's details in your panel'
 
 ## Develop
 
-PHP 8.2 or later and composer.
+PHP 8.2 or later and composer (8.3 or later for the Paymenter folder, as Paymenter itself requires).
 
 The core requires `clouduxe/clouduxe-php` ^1.0. To work against a local checkout of the SDK instead of the published
 package, add it as a path repository with an explicit version, in `core/` and in each panel folder you test (a path

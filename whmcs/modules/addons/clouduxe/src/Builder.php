@@ -277,6 +277,9 @@ final class Builder
             } elseif ($this->store->product($pid) === null) {
                 $this->store->releaseMapping($key);
                 $note = ' Its earlier product #' . $pid . ' was deleted in WHMCS, so a new one was made.';
+            } elseif (empty($row['complete'])) {
+                // An earlier Create stopped after making the product: finish it in full, whatever the boxes say.
+                return $this->finishOrReport($pid, $p, $prepared, $now, 'Finished setting up ' . $p['name'] . ' (product #' . $pid . '), which an earlier Create left half done.');
             } else {
                 return $this->update($p, $prepared, $s, $row, $now);
             }
@@ -307,6 +310,24 @@ final class Builder
                 ],
             ]);
             $this->store->saveMapping($key, $this->record($p, $prepared, $pid, $now, $p['costs']));
+        } catch (\Throwable $e) {
+            if ($pid === 0) {
+                $this->store->releaseMapping($key);
+                return ['level' => 'danger', 'text' => $p['name'] . ' was not created: ' . self::why($e) . '. Nothing was made for it; fix this and run Create again.'];
+            }
+            return self::halfDone($pid, $p, $e);
+        }
+        $regions = $p['proxy'] ? '' : ' Regions: ' . implode(', ', $p['labels']) . '.';
+        return $this->finishOrReport($pid, $p, $prepared, $now, 'Created ' . $p['name'] . ' as product #' . $pid . ' in ' . $prepared['group']['name'] . '.' . $regions . ' Sold on ' . self::cycleList($p['quote']->cycles()) . '.' . $note);
+    }
+
+    /**
+     * Everything after the product itself: its prices in every WHMCS currency, its options, a proxy's origin fields.
+     * The product was made hidden; only once all of this is written is it marked complete and shown.
+     */
+    private function finishOrReport(int $pid, array $p, array $prepared, int $now, string $success): array
+    {
+        try {
             $ctx = $prepared['context'];
             foreach ($this->store->currencies() as $c) {
                 $this->store->setProductPricing($pid, $c['id'], $c['id'] === $ctx->sellCurrencyId ? $this->productPrices($p['quote'], $ctx) : self::off());
@@ -316,23 +337,38 @@ final class Builder
                 $this->store->ensureCustomField($pid, 'Origin IP', 'The IPv4 address of your server with us that this proxy protects.');
                 $this->store->ensureCustomField($pid, 'Origin Port', 'The port on that server the proxy sends traffic to.');
             }
+            $this->store->saveMapping($p['sizeKey'], $this->record($p, $prepared, $pid, $now, $p['costs']) + ['complete' => true]);
+            $this->store->setProductHidden($pid, false);
         } catch (\Throwable $e) {
-            $why = $e instanceof PricingError || $e instanceof ModuleException ? $e->getMessage() : 'WHMCS refused a change (' . get_class($e) . ')';
-            if ($pid === 0) {
-                $this->store->releaseMapping($key);
-                return ['level' => 'danger', 'text' => $p['name'] . ' was not created: ' . $why . '. Nothing was made for it; fix this and run Create again.'];
-            }
-            return ['level' => 'danger', 'text' => 'Product #' . $pid . ' (' . $p['name'] . ') was created, but setting it up stopped: ' . $why . '. Run Create again to finish it: it will not make a second product.'];
+            return self::halfDone($pid, $p, $e);
         }
-        $regions = $p['proxy'] ? '' : ' Regions: ' . implode(', ', $p['labels']) . '.';
-        return ['level' => 'success', 'text' => 'Created ' . $p['name'] . ' as product #' . $pid . ' in ' . $prepared['group']['name'] . '.' . $regions . ' Sold on ' . self::cycleList($p['quote']->cycles()) . '.' . $note];
+        return ['level' => 'success', 'text' => $success];
+    }
+
+    private static function halfDone(int $pid, array $p, \Throwable $e): array
+    {
+        return ['level' => 'danger', 'text' => 'Product #' . $pid . ' (' . $p['name'] . ') was made, but setting it up stopped: ' . self::why($e) . '. It stays hidden from your order form. Run Create again to finish it: it will not make a second product.'];
+    }
+
+    private static function why(\Throwable $e): string
+    {
+        return $e instanceof PricingError || $e instanceof ModuleException ? rtrim($e->getMessage(), '.') : 'WHMCS refused a change (' . get_class($e) . ')';
     }
 
     private function update(array $p, array $prepared, Selection $s, array $row, int $now): array
     {
         $pid = (int) $row['productId'];
         $ctx = $prepared['context'];
-        $added = $this->options($pid, $p, $ctx, false, $s->updatePrices);
+        $liveBase = null;
+        if (!$s->updatePrices) {
+            // The product keeps its live price, which the host may have changed: a new region's extra is measured
+            // from it, so base plus extra is never below that region's own sell price (and so never below cost).
+            $liveBase = [];
+            foreach ($this->store->productPricing($pid, $ctx->sellCurrencyId) as $months => $price) {
+                $liveBase[$months] = $price === null ? null : Money::fromStored($price, $ctx->sellCurrency);
+            }
+        }
+        $added = $this->options($pid, $p, $ctx, false, $s->updatePrices, $liveBase);
         $planIds = (is_array($row['planIds'] ?? null) ? $row['planIds'] : []) + $p['planIds'];
         $cost = is_array($row['cost'] ?? null) ? $row['cost'] : [];
         foreach ($p['costs'] as $planId => $byMonths) {
@@ -353,11 +389,13 @@ final class Builder
 
     /**
      * Makes sure the product's configurable options hold the chosen regions and images. New entries are priced from the
-     * quote; existing ones only when $prices. Answers what was added, for the message.
+     * quote (against $liveBase, the product's live price, when it keeps that price); existing ones only when $prices.
+     * Answers what was added, for the message.
      *
+     * @param array<int, ?int>|null $liveBase months => the product's live price in minor units, null for a cycle that is off
      * @return list<string>
      */
-    private function options(int $pid, array $p, PriceContext $ctx, bool $new, bool $prices): array
+    private function options(int $pid, array $p, PriceContext $ctx, bool $new, bool $prices, ?array $liveBase = null): array
     {
         $added = [];
         $multiRegion = !$p['proxy'];
@@ -373,7 +411,16 @@ final class Builder
         }
         $order = count($subs);
         foreach ($p['planIds'] as $planId) {
-            $delta = $this->subPrices($p['quote']->delta[$planId] ?? [], $ctx);
+            $extra = $p['quote']->delta[$planId] ?? [];
+            if ($liveBase !== null) {
+                $extra = [];
+                foreach ($p['quote']->base as $months => $base) {
+                    $sell = $base + ($p['quote']->delta[$planId][$months] ?? 0);
+                    $live = $liveBase[$months] ?? null;
+                    $extra[$months] = $live === null ? 0 : max(0, $sell - $live);
+                }
+            }
+            $delta = $this->subPrices($extra, $ctx);
             if (!isset($subs[$planId])) {
                 $subId = $this->store->createSubOption($planOption, $planId, $p['labels'][$planId], ++$order);
                 foreach ($currencies as $c) {

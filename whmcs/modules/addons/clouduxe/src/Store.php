@@ -25,7 +25,8 @@ interface Store
 
     /**
      * The mapping row for a size, or null. Row: sizeKey, productId (0 while claimed), serverId, type, planIds (region =>
-     * plan id), currency (Clouduxe), currencyId (WHMCS), cost (plan id => months => minor units), rule, claimedAt.
+     * plan id), currency (Clouduxe), currencyId (WHMCS), cost (plan id => months => minor units), rule, claimedAt,
+     * complete (true once the product's prices and options are all written).
      */
     public function mapping(string $sizeKey): ?array;
 
@@ -72,7 +73,8 @@ interface Store
 
     /**
      * Creates a product with this module's settings, so it behaves like one set up by hand. $p: name, description,
-     * groupId, type (server or other), serverGroupId, settings (configoption number => value).
+     * groupId, type (server or other), serverGroupId, settings (configoption number => value). The product starts
+     * hidden from the order form; Builder shows it once its prices and options are all written.
      *
      * @throws PricingError with WHMCS's reason when it refuses
      */

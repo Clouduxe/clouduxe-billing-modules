@@ -181,11 +181,46 @@ final class BuilderTest extends TestCase
         $msg = $this->build();
         $this->assertStringContainsString('Run Create again to finish it', $msg[0]['text']);
         $this->assertCount(1, $this->store->products);
-        $retry = $this->build($this->selection(['cx_update_prices' => '1']));
-        $this->assertCount(1, $this->store->products, 'no second product');
         $pid = array_key_first($this->store->products);
+        $this->assertTrue($this->store->products[$pid]['hidden'], 'a half-made product is never on the order form');
+        $this->assertFalse($this->store->mapping('vps-nvme-4')['complete']);
+
+        // Run again without "update prices": the product is still finished in full.
+        $retry = $this->build();
+        $this->assertSame('success', $retry[0]['level'], $retry[0]['text']);
+        $this->assertStringContainsString('Finished setting up', $retry[0]['text']);
+        $this->assertCount(1, $this->store->products, 'no second product');
         $this->assertSame('1200.00', $this->store->productPricing($pid, 1)[1]);
-        $this->assertCount(2, $this->store->optionEntries($pid, 'Plan'), 'the options are finished: ' . $retry[0]['text']);
+        $this->assertNull($this->store->productPricing($pid, 2)[1], 'other currencies are off');
+        $this->assertCount(2, $this->store->optionEntries($pid, 'Plan'));
+        $this->assertFalse($this->store->products[$pid]['hidden'], 'shown once complete');
+        $this->assertTrue($this->store->mapping('vps-nvme-4')['complete']);
+    }
+
+    public function testAProductIsShownOnlyOnceCompleteAndNeverUnhiddenByAnUpdate(): void
+    {
+        $this->build();
+        $pid = array_key_first($this->store->products);
+        $this->assertFalse($this->store->products[$pid]['hidden']);
+        $this->store->setProductHidden($pid, true);
+        $this->build($this->selection(['cx_update_prices' => '1']));
+        $this->assertTrue($this->store->products[$pid]['hidden'], 'a product the host or Sync hid stays hidden');
+    }
+
+    public function testANewRegionIsPricedFromTheLiveProductPrice(): void
+    {
+        $this->build($this->selection(['cx_regions' => ['vps-nvme-4' => ['vps-nvme-4-mumbai']]]));
+        $pid = array_key_first($this->store->products);
+        // The host lowers the price by hand to INR 1,050.00 a month (still above the Mumbai cost of 1,000.00).
+        $this->store->setProductPricing($pid, 1, [1 => '1050.00', 12 => '13200.00']);
+        $this->build();
+        $sg = $this->store->subId($pid, 'vps-nvme-4-singapore');
+        // Singapore sells at 1,440.00 (20% on 1,200.00): its extra is measured from the live 1,050.00, not from 1,200.00.
+        $this->assertSame('390.00', $this->store->subOptionPricing($sg, 1)[1]);
+        $this->assertSame('2400.00', $this->store->subOptionPricing($sg, 1)[12]);
+        $this->assertSame('1050.00', $this->store->productPricing($pid, 1)[1], 'the host\'s price is kept');
+        $e = (new \Clouduxe\BillingModules\WhmcsCatalog\Sync($this->store))->report($this->catalog(), 1)[0];
+        $this->assertFalse($e['below'], 'no region ends up below cost');
     }
 
     public function testANewGroupAndServerGroupAreMadeOnce(): void

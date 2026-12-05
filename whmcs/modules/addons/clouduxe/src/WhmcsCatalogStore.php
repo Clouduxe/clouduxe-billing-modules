@@ -54,6 +54,7 @@ final class WhmcsCatalogStore implements Store
                 $table->unsignedInteger('currency_id')->default(0);
                 $table->text('cost');
                 $table->text('rule');
+                $table->boolean('complete')->default(false);
                 $table->unsignedInteger('claimed_at')->default(0);
                 $table->unsignedInteger('updated_at')->default(0);
             });
@@ -128,7 +129,7 @@ final class WhmcsCatalogStore implements Store
     public function saveMapping(string $sizeKey, array $fields): void
     {
         self::ensureTables();
-        $map = ['productId' => 'product_id', 'serverId' => 'server_id', 'type' => 'type', 'currency' => 'currency', 'currencyId' => 'currency_id', 'updatedAt' => 'updated_at'];
+        $map = ['productId' => 'product_id', 'serverId' => 'server_id', 'type' => 'type', 'currency' => 'currency', 'currencyId' => 'currency_id', 'complete' => 'complete', 'updatedAt' => 'updated_at'];
         $values = [];
         foreach ($map as $field => $column) {
             if (array_key_exists($field, $fields)) {
@@ -249,14 +250,15 @@ final class WhmcsCatalogStore implements Store
             'autosetup' => 'payment',
             'module' => 'clouduxe',
             'servergroupid' => $p['serverGroupId'],
-            'hidden' => false,
+            'hidden' => true,
         ]);
         if (!is_array($answer) || ($answer['result'] ?? null) !== 'success' || (int) ($answer['pid'] ?? 0) <= 0) {
             $why = is_array($answer) && is_string($answer['message'] ?? null) ? $answer['message'] : 'no reason given';
             throw new PricingError('WHMCS did not create the product (' . substr($why, 0, 200) . ')');
         }
         $pid = (int) $answer['pid'];
-        $values = ['servertype' => 'clouduxe', 'servergroup' => $p['serverGroupId'], 'autosetup' => 'payment', 'paytype' => 'recurring', 'hidden' => 0];
+        // Hidden until Builder has written its prices and options, so a half-made product is never on the order form.
+        $values = ['servertype' => 'clouduxe', 'servergroup' => $p['serverGroupId'], 'autosetup' => 'payment', 'paytype' => 'recurring', 'hidden' => 1];
         for ($i = 1; $i <= 8; $i++) {
             $values['configoption' . $i] = (string) ($p['settings'][$i] ?? '');
         }
@@ -413,6 +415,7 @@ final class WhmcsCatalogStore implements Store
             'currencyId' => (int) $row->currency_id,
             'cost' => $json($row->cost),
             'rule' => $json($row->rule),
+            'complete' => (int) $row->complete === 1,
             'claimedAt' => (int) $row->claimed_at,
             'updatedAt' => (int) $row->updated_at,
         ];

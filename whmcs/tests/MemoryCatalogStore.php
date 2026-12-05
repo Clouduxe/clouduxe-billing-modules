@@ -79,7 +79,7 @@ final class MemoryCatalogStore implements Store
         if (isset($this->catalog[$sizeKey])) {
             return false;
         }
-        $this->catalog[$sizeKey] = ['sizeKey' => $sizeKey, 'productId' => 0, 'serverId' => $serverId, 'type' => $type, 'planIds' => [], 'currency' => '', 'currencyId' => 0, 'cost' => [], 'rule' => [], 'claimedAt' => $now, 'updatedAt' => $now];
+        $this->catalog[$sizeKey] = ['sizeKey' => $sizeKey, 'productId' => 0, 'serverId' => $serverId, 'type' => $type, 'planIds' => [], 'currency' => '', 'currencyId' => 0, 'cost' => [], 'rule' => [], 'complete' => false, 'claimedAt' => $now, 'updatedAt' => $now];
         return true;
     }
 
@@ -142,7 +142,7 @@ final class MemoryCatalogStore implements Store
     {
         $this->fail('addProduct');
         $id = ++$this->nextId;
-        $this->products[$id] = ['name' => $p['name'], 'hidden' => false, 'type' => $p['type'], 'groupId' => $p['groupId'], 'serverGroupId' => $p['serverGroupId'], 'settings' => $p['settings'], 'description' => $p['description'], 'module' => 'clouduxe'];
+        $this->products[$id] = ['name' => $p['name'], 'hidden' => true, 'type' => $p['type'], 'groupId' => $p['groupId'], 'serverGroupId' => $p['serverGroupId'], 'settings' => $p['settings'], 'description' => $p['description'], 'module' => 'clouduxe'];
         return $id;
     }
 

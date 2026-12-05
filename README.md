@@ -12,7 +12,8 @@ the Clouduxe API, and shows your customers their server's details in your panel'
 | Clientexec | [`clientexec/`](clientexec/README.md) | Preview |
 | HostBill | [`hostbill/`](hostbill/README.md) | Preview (VPS and Dedicated only) |
 
-**Preview:** ordering, plan changes and termination start working when the Clouduxe public API opens them.
+**Preview:** the Clouduxe public API is not open yet, so the modules cannot connect until it opens. Ordering, plan
+changes and termination start working when the API opens them.
 
 ## Layout
 

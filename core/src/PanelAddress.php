@@ -24,6 +24,30 @@ final class PanelAddress
     }
 
     /**
+     * Where this copy of the module runs, from facts a copy of the panel's database cannot carry: the machine's host
+     * name, the module's own folder, and, where the system has one, a short hash of /etc/machine-id (most cloud
+     * images make a new one for every new machine). A module adds it to the panel's own address.
+     *
+     * Empty when the machine gives no host name: the module then cannot tell itself from a copy, and pauses changes.
+     *
+     * @param ?string $host the host name; null reads the machine's (tests pass one)
+     */
+    public static function local(string $moduleDir, ?string $host = null): string
+    {
+        $host = strtolower(trim($host ?? (string) php_uname('n')));
+        if ($host === '' || trim($moduleDir) === '') {
+            return '';
+        }
+        $out = $host . ':' . $moduleDir;
+        $machine = @file_get_contents('/etc/machine-id');
+        if (is_string($machine) && trim($machine) !== '') {
+            // "+", not "#": normalize() drops everything after a "#" or "?".
+            $out .= '+' . substr(hash('sha256', trim($machine)), 0, 8);
+        }
+        return $out;
+    }
+
+    /**
      * Checks the current address against the recorded one, recording it the first time.
      *
      * @param string|null             $recorded the address recorded earlier, or null

@@ -105,6 +105,25 @@ final class ServiceView
         return $this->status === 'active';
     }
 
+    /**
+     * Marked suspended in the panel while the server may still run: the suspension's power-off failed, has not
+     * finished, or could not start because the server was still being built. A panel's action list keeps offering
+     * Suspend (a re-run is safe) and the admin's Power off until the server is confirmed stopped.
+     */
+    public function suspendUnconfirmed(): bool
+    {
+        return $this->panelSuspended
+            && $this->hasServer
+            && in_array($this->status, ['active', 'pending', 'provisioning'], true)
+            && $this->powerState !== 'stopped';
+    }
+
+    /** Whether the admin's Power off can run now for an unconfirmed suspension: only once the server is built. */
+    public function canForcePowerOff(): bool
+    {
+        return $this->suspendUnconfirmed() && $this->status === 'active';
+    }
+
     public function statusLabel(): string
     {
         if ($this->panelSuspended && $this->status === 'active') {

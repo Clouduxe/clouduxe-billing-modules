@@ -16,6 +16,7 @@ use Clouduxe\BillingModules\Core\OrderSpec;
 use Clouduxe\BillingModules\Core\PanelAddress;
 use Clouduxe\BillingModules\Core\PanelRef;
 use Clouduxe\BillingModules\Core\ServiceManager;
+use Clouduxe\BillingModules\Core\ServiceView;
 use Clouduxe\BillingModules\Core\SshKeys;
 use Clouduxe\BillingModules\Core\Tests\Support\FakeGateway;
 use Clouduxe\BillingModules\Core\Tests\Support\Fixtures;
@@ -495,6 +496,42 @@ final class SafetyTest extends TestCase
     {
         $api = new FakeGateway(['currentToken' => ['scopes' => ServiceManager::REQUIRED_SCOPES]]);
         $this->assertStringContainsString('account owner', $this->manager($api)->testConnection()->adminMessage);
+    }
+
+    public function testTheLocalAddressNamesTheHostAndFolderAndSurvivesNormalize(): void
+    {
+        $a = PanelAddress::local('/srv/panel/modules/clouduxe');
+        $this->assertSame($a, PanelAddress::local('/srv/panel/modules/clouduxe'), 'the same machine and folder give the same address');
+        $this->assertNotSame($a, PanelAddress::local('/srv/panel2/modules/clouduxe'), 'another folder is another address');
+        $this->assertStringStartsWith(strtolower((string) php_uname('n')) . ':/srv/panel/modules/clouduxe', $a);
+        $this->assertSame(strtolower($a), PanelAddress::normalize($a), 'nothing in it is dropped by normalize()');
+        $this->assertNotSame(
+            PanelAddress::local('/srv/panel/modules/clouduxe', 'web1'),
+            PanelAddress::local('/srv/panel/modules/clouduxe', 'web2'),
+            'another host name is another address',
+        );
+        $this->assertSame('', PanelAddress::local('/srv/panel/modules/clouduxe', ''), 'no host name gives no address, which pauses changes');
+        $this->assertSame('', PanelAddress::local('/srv/panel/modules/clouduxe', '   '));
+        $this->assertSame('', PanelAddress::local('', 'web1'), 'no folder gives no address');
+    }
+
+    public function testASuspensionIsUnconfirmedUntilTheServerIsStopped(): void
+    {
+        $link = new LinkState(null, Fixtures::SERVICE_ID, null, true);
+        $running = ServiceView::fromService(Fixtures::service(), $link);
+        $this->assertTrue($running->suspendUnconfirmed());
+        $this->assertTrue($running->canForcePowerOff());
+        $stopped = ServiceView::fromService(Fixtures::service(['server' => ['powerState' => 'stopped'] + Fixtures::service()['server']]), $link);
+        $this->assertFalse($stopped->suspendUnconfirmed());
+        $building = ServiceView::fromService(Fixtures::service(['status' => 'provisioning']), $link);
+        $this->assertTrue($building->suspendUnconfirmed(), 'a server still being built may come up running');
+        $this->assertFalse($building->canForcePowerOff(), 'but it cannot be powered off yet');
+        $notMarked = ServiceView::fromService(Fixtures::service(), new LinkState(null, Fixtures::SERVICE_ID));
+        $this->assertFalse($notMarked->suspendUnconfirmed());
+        $proxy = ServiceView::fromService(Fixtures::service(['type' => 'proxy', 'server' => null]), $link);
+        $this->assertFalse($proxy->suspendUnconfirmed(), 'a proxy has no power state');
+        $heldByClouduxe = ServiceView::fromService(Fixtures::service(['status' => 'suspended']), $link);
+        $this->assertFalse($heldByClouduxe->suspendUnconfirmed());
     }
 
     public function testPlanTypeIsReadFromThePlanAndNullWhenMissing(): void

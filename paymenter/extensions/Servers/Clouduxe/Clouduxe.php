@@ -8,9 +8,11 @@ use App\Exceptions\DisplayException;
 use App\Helpers\ExtensionHelper;
 use App\Models\Product;
 use App\Models\Service;
+use Clouduxe\BillingModules\Core\DeadlineGateway;
 use Clouduxe\BillingModules\Core\ErrorCatalog;
 use Clouduxe\BillingModules\Core\ModuleException;
 use Clouduxe\BillingModules\Core\Outcome;
+use Clouduxe\BillingModules\Core\PanelAddress;
 use Clouduxe\BillingModules\Core\SdkGateway;
 use Clouduxe\BillingModules\Core\ServiceManager;
 use Clouduxe\BillingModules\Paymenter\PaymenterStorage;
@@ -53,7 +55,15 @@ class Clouduxe extends Server
                 'required' => true,
                 // Paymenter stores settings marked encrypted with Laravel's encrypter.
                 'encrypted' => true,
-                'description' => 'Starts with cxk_live_ (or cxk_test_ for the sandbox). Needs exactly these scopes: services:read, services:write, services:lifecycle, services:destructive, orders:read, orders:write.',
+                'description' => 'Starts with cxk_live_ (or cxk_test_ for the sandbox). Needs exactly these scopes: services:read, services:write, services:lifecycle, services:destructive, orders:read, orders:write. Use a token of your Clouduxe account\'s owner: a password reset is emailed to the owner. Do not change the token while orders are being set up.',
+            ],
+            [
+                'name' => 'confirm_panel_address',
+                'label' => 'Confirm panel moved',
+                'type' => 'text',
+                'required' => false,
+                'validation' => 'nullable|string|max:255',
+                'description' => 'Leave empty. Changes on Clouduxe pause when this Paymenter runs at a new address (APP_URL). If you really moved Paymenter, enter its new address here, such as billing.example.com. Never on a copy or a test install: give a copy its own test token instead.',
             ],
         ];
     }
@@ -84,7 +94,7 @@ class Clouduxe extends Server
         $plan = $choices !== []
             ? ['name' => 'plan', 'label' => 'Plan', 'type' => 'select', 'required' => true, 'options' => $choices]
             : ['name' => 'plan', 'label' => 'Plan', 'type' => 'text', 'required' => true, 'validation' => 'regex:/^[A-Za-z0-9._-]{1,100}$/'];
-        $plan['description'] = 'The Clouduxe plan to order. The plan sets the region. A select configurable option with the environment variable "plan" overrides it per order.';
+        $plan['description'] = 'The Clouduxe plan to order. The plan sets the region. A select or radio configurable option with the environment variable "plan" overrides it per order, but only with a plan on the allowed plans list.';
 
         return [
             $plan,
@@ -94,7 +104,21 @@ class Clouduxe extends Server
                 'type' => 'text',
                 'default' => 'ubuntu-24.04',
                 'validation' => 'nullable|regex:/^[A-Za-z0-9._-]{1,100}$/',
-                'description' => 'The image id for new servers. A select configurable option with the environment variable "os" overrides it. Leave empty for a proxy.',
+                'description' => 'The image id for new servers. A select or radio configurable option with the environment variable "os" overrides it, but only with an image on the allowed images list. Leave empty for a proxy.',
+            ],
+            [
+                'name' => 'allowed_plans',
+                'label' => 'Allowed plans',
+                'type' => 'text',
+                'validation' => 'nullable|regex:/^[A-Za-z0-9._,; -]{0,2000}$/',
+                'description' => 'Plan ids a "plan" configurable option may pick, separated by commas. Leave empty when the product has no "plan" option: any other plan it sends is then refused.',
+            ],
+            [
+                'name' => 'allowed_images',
+                'label' => 'Allowed images',
+                'type' => 'text',
+                'validation' => 'nullable|regex:/^[A-Za-z0-9._,; -]{0,2000}$/',
+                'description' => 'Image ids an "os" configurable option may pick, separated by commas. Leave empty when the product has no "os" option: any other image it sends is then refused.',
             ],
             [
                 'name' => 'cycle',
@@ -188,9 +212,9 @@ class Clouduxe extends Server
     public function createServer(Service $service, $settings, $properties)
     {
         $billing = ['period' => $service->plan?->billing_period, 'unit' => $service->plan?->billing_unit, 'type' => $service->plan?->type];
-        $options = $this->selectOptions($service);
+        [$options, $types] = $this->options($service);
         $checkout = array_intersect_key((array) $properties, array_flip([Provisioner::CHECKOUT_HOSTNAME, Provisioner::CHECKOUT_ORIGIN_IP, Provisioner::CHECKOUT_ORIGIN_PORT]));
-        $this->run('create', $service, static fn (Provisioner $p): Outcome => $p->create((int) $service->id, (int) $service->user_id, $billing, (array) $settings, $options, $checkout));
+        $this->run('create', $service, static fn (Provisioner $p): Outcome => $p->create((int) $service->id, (int) $service->user_id, $billing, (array) $settings, $options, $checkout, $types));
         return [];
     }
 
@@ -212,8 +236,8 @@ class Clouduxe extends Server
 
     public function upgradeServer(Service $service, $settings, $properties)
     {
-        $options = $this->selectOptions($service);
-        $this->run('upgrade', $service, static fn (Provisioner $p): Outcome => $p->upgrade((int) $service->id, (int) $service->user_id, (array) $settings, $options));
+        [$options, $types] = $this->options($service);
+        $this->run('upgrade', $service, static fn (Provisioner $p): Outcome => $p->upgrade((int) $service->id, (int) $service->user_id, (array) $settings, $options, $types));
         return [];
     }
 
@@ -223,7 +247,9 @@ class Clouduxe extends Server
     public function getActions(Service $service, $settings = [], $properties = []): array
     {
         try {
-            return $this->provisioner()->actions((int) $service->id, (int) $service->user_id, (array) $settings);
+            $created = $service->created_at;
+            $age = $created instanceof \DateTimeInterface ? max(0, time() - $created->getTimestamp()) : null;
+            return $this->provisioner()->actions((int) $service->id, (int) $service->user_id, (array) $settings, $age);
         } catch (\Throwable $e) {
             return [['type' => 'text', 'label' => 'Status', 'text' => 'Details are not available right now. Please try again later.']];
         }
@@ -290,7 +316,9 @@ class Clouduxe extends Server
     private function run(string $action, Service $service, \Closure $fn): Outcome
     {
         try {
-            $p = $this->provisioner();
+            // Paymenter runs these hooks as queued jobs that stop after 120 seconds and are not retried (create), so
+            // every lifecycle hook runs under smaller per-call limits and a deadline for new calls.
+            $p = $this->provisioner(true);
         } catch (ModuleException $e) {
             throw new Exception($e->getMessage());
         } catch (\Throwable $e) {
@@ -309,28 +337,58 @@ class Clouduxe extends Server
         return $outcome;
     }
 
-    private function provisioner(): Provisioner
+    /**
+     * Seconds after which a time-bound hook starts no new call. With a 15 second timeout, one retry and at most 5
+     * seconds of Retry-After, the last call ends by about 95 seconds, well inside the job's 120.
+     */
+    private const CREATE_DEADLINE = 60;
+
+    /** @param bool $timeBound for Paymenter's lifecycle jobs: smaller per-call limits and a deadline for new calls */
+    private function provisioner(bool $timeBound = false): Provisioner
     {
-        $this->storage ??= new PaymenterStorage();
-        $gateway = SdkGateway::connect((string) $this->config('api_key'));
-        return new Provisioner(new ServiceManager($gateway, $this->storage), $this->storage, $this->storage->installId());
+        $storage = $this->storage ??= new PaymenterStorage();
+        $token = (string) $this->config('api_key');
+        $gateway = $timeBound
+            ? new DeadlineGateway(SdkGateway::connect($token, null, ['timeout' => 15, 'maxRetries' => 1, 'maxRetryAfter' => 5]), self::CREATE_DEADLINE)
+            : SdkGateway::connect($token);
+        // Changes on Clouduxe pause while this Paymenter runs at another address (APP_URL) than the one recorded,
+        // so a copy (staging, a restored backup) with the same token never acts on your live customers' servers.
+        $confirm = (string) $this->config('confirm_panel_address');
+        $guard = static function () use ($storage, $confirm): void {
+            $current = PanelAddress::normalize((string) config('app.url'));
+            if ($current !== '' && PanelAddress::normalize($confirm) === $current && PanelAddress::normalize($storage->panelAddress()) !== $current) {
+                $storage->recordPanelAddress($current);
+            }
+            PanelAddress::guard($storage->panelAddress(), $current, static function (string $a) use ($storage): void {
+                $storage->recordPanelAddress($a);
+            }, 'enter ' . ($current !== '' ? $current : 'this address') . ' in the "Confirm panel moved" field of this Clouduxe server\'s settings in Paymenter.');
+        };
+        return new Provisioner(new ServiceManager($gateway, $storage, $guard), $storage, $storage->installId());
     }
 
     /**
-     * The service's select-type configurable options, by environment variable: what an admin defined. Text-type
-     * options are left out, so your customer can never type a plan or image of their own.
+     * The service's configurable options and their types, by environment variable. A select or radio option gives
+     * the value an admin defined (its environment variable, or its name). Any other type is passed with its type and
+     * a placeholder value, so an option named "plan" or "os" of that type is refused by the Provisioner instead of
+     * ever choosing a plan or image your customer typed.
      *
-     * @return array<string, string>
+     * @return array{0: array<string, string>, 1: array<string, string>} [values, types]
      */
-    private function selectOptions(Service $service): array
+    private function options(Service $service): array
     {
-        $out = [];
+        $values = [];
+        $types = [];
         foreach ($service->configs as $config) {
             $key = $config->configOption?->env_variable;
-            if (is_string($key) && $key !== '') {
-                $out[$key] = (string) ($config->configValue?->env_variable ?? $config->configValue?->name ?? '');
+            if (!is_string($key) || $key === '') {
+                continue;
             }
+            $type = (string) ($config->configOption?->type ?? '');
+            $types[$key] = $type;
+            $values[$key] = in_array($type, Provisioner::SELECT_TYPES, true)
+                ? (string) ($config->configValue?->env_variable ?? $config->configValue?->name ?? '')
+                : 'not-a-select-option';
         }
-        return $out;
+        return [$values, $types];
     }
 }

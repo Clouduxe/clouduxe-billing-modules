@@ -54,7 +54,8 @@ final class SdkGateway implements Gateway
         }
         $client = self::CLIENT_OPTIONS;
         foreach ($client as $name => $default) {
-            if (isset($limits[$name]) && is_int($limits[$name]) && $limits[$name] >= 0 && $limits[$name] < $default) {
+            // A timeout of 0 would mean no timeout at all in the HTTP client, so a timeout is at least 1 second.
+            if (isset($limits[$name]) && is_int($limits[$name]) && $limits[$name] >= ($name === 'timeout' ? 1 : 0) && $limits[$name] < $default) {
                 $client[$name] = $limits[$name];
             }
         }

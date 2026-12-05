@@ -7,6 +7,7 @@ namespace Clouduxe\BillingModules\Paymenter;
 use Clouduxe\BillingModules\Core\BillingCycle;
 use Clouduxe\BillingModules\Core\Hostname;
 use Clouduxe\BillingModules\Core\ModuleException;
+use Clouduxe\BillingModules\Core\OptionChoice;
 use Clouduxe\BillingModules\Core\OrderSpec;
 use Clouduxe\BillingModules\Core\Outcome;
 use Clouduxe\BillingModules\Core\PanelRef;
@@ -27,13 +28,22 @@ use Clouduxe\BillingModules\Core\UsageView;
  *  proxy_profile     set for a DDoS-protected proxy product (it marks the product as a proxy)
  *  proxy_ports       tcp:25565, udp:27015-27030
  *  customer_rebuild  lets customers reset the root password
+ *  allowed_plans     other plan ids a "plan" configurable option may choose
+ *  allowed_images    other image ids an "os" configurable option may choose
  *
- * Select-type configurable options whose environment variable is "plan" or "os" override the plan and the image.
+ * A select or radio configurable option whose environment variable is "plan" or "os" overrides the plan or the
+ * image, but only with the product's own value or one on its allow-list. Any other option type is refused.
  * Your customer enters the hostname, and for a proxy the origin, at checkout.
  */
 final class Provisioner
 {
     public const PANEL = 'paymenter';
+
+    /** The option types whose values an admin defines; only these may choose a plan or an image. */
+    public const SELECT_TYPES = ['select', 'radio'];
+
+    /** After this long with nothing on Clouduxe, the service page stops saying "being set up". */
+    public const DELAYED_AFTER_SECONDS = 6 * 3600;
 
     public const CHECKOUT_HOSTNAME = 'hostname';
     public const CHECKOUT_ORIGIN_IP = 'origin_ip';
@@ -71,13 +81,15 @@ final class Provisioner
      *
      * @param array{period: mixed, unit: mixed, type: mixed} $billing the service plan's billing period, unit and type
      * @param array<string, mixed> $settings the product settings
-     * @param array<string, mixed> $options select-type configurable options, by environment variable
-     * @param array<string, mixed> $checkout the values your customer entered at checkout
+     * @param array<string, mixed>  $options     configurable options, by environment variable
+     * @param array<string, mixed>  $checkout    the values your customer entered at checkout
+     * @param array<string, string> $optionTypes the options' types, by environment variable
      */
-    public function create(int $serviceId, int $userId, array $billing, array $settings, array $options, array $checkout): Outcome
+    public function create(int $serviceId, int $userId, array $billing, array $settings, array $options, array $checkout, array $optionTypes = []): Outcome
     {
         $ref = $this->ref($serviceId, $userId);
-        return $this->manager->create($ref, $this->spec($serviceId, $userId, $billing, $settings, $options, $checkout));
+        // The spec is built only when an order is really sent, so a re-run on a linked service never re-checks it.
+        return $this->manager->create($ref, fn (): OrderSpec => $this->spec($serviceId, $userId, $billing, $settings, $options, $checkout, $optionTypes));
     }
 
     public function suspend(int $serviceId, int $userId): Outcome
@@ -87,7 +99,7 @@ final class Provisioner
 
     public function unsuspend(int $serviceId, int $userId): Outcome
     {
-        return $this->manager->unsuspend($this->ref($serviceId, $userId));
+        return $this->manager->unsuspend($this->ref($serviceId, $userId), $this->ownServices($serviceId, $userId));
     }
 
     public function terminate(int $serviceId, int $userId): Outcome
@@ -96,18 +108,21 @@ final class Provisioner
     }
 
     /**
-     * An upgrade: Paymenter has already moved the service to the new product (and options). The plan is the new
-     * product's, or its "plan" option. Nothing is sent when the Clouduxe service is already on that plan.
+     * An upgrade: Paymenter has already moved the service to the new product (and options), and has no hook before
+     * that, so a refusal here says so and asks the admin to move the service back. The plan is the new product's, or
+     * its "plan" option. Nothing is sent when the Clouduxe service is already on that plan.
+     *
+     * @param array<string, string> $optionTypes
      */
-    public function upgrade(int $serviceId, int $userId, array $settings, array $options): Outcome
+    public function upgrade(int $serviceId, int $userId, array $settings, array $options, array $optionTypes = []): Outcome
     {
         $ref = $this->ref($serviceId, $userId);
-        $planId = self::planId($settings, $options);
+        $planId = self::planId($settings, $options, $optionTypes);
         $view = $this->manager->details($ref);
         if ($view !== null && $view->planId !== null && $view->planId === $planId) {
             return new Outcome('Already on the plan ' . $planId . ' on Clouduxe: nothing to change.', '');
         }
-        return $this->manager->changePlan($ref, $planId);
+        return $this->manager->changePlan($ref, $planId, $this->ownServices($serviceId, $userId));
     }
 
     /** Your customer's button. Power only, plus a password reset when the product allows it. */
@@ -133,9 +148,10 @@ final class Provisioner
      * Your customer's service page, as Paymenter's action list: text rows, then buttons. Never throws: a failed
      * read becomes a single status row.
      *
+     * @param int|null $ageSeconds how long ago Paymenter created the service, when known
      * @return list<array<string, string>>
      */
-    public function actions(int $serviceId, int $userId, array $settings): array
+    public function actions(int $serviceId, int $userId, array $settings, ?int $ageSeconds = null): array
     {
         $ref = $this->ref($serviceId, $userId);
         try {
@@ -145,6 +161,10 @@ final class Provisioner
             return [self::text('Status', 'Details are not available right now. Please try again later.')];
         }
         if ($view === null) {
+            // Nothing on Clouduxe: a set-up that failed would otherwise say "being set up" for ever.
+            if ($ageSeconds !== null && $ageSeconds > self::DELAYED_AFTER_SECONDS) {
+                return [self::text('Status', 'Set-up of your server is delayed. Please contact support.')];
+            }
             return [self::text('Status', 'Your server is being set up.')];
         }
         $out = [];
@@ -186,15 +206,34 @@ final class Provisioner
     // ---------------------------------------------------------------------------------------------------------------
     // Mapping Paymenter data
 
-    public static function planId(array $settings, array $options = []): string
+    /** @param array<string, string> $optionTypes */
+    public static function planId(array $settings, array $options = [], array $optionTypes = []): string
     {
-        return self::option($options, self::PLAN_OPTION_NAMES) ?? trim((string) ($settings['plan'] ?? ''));
+        $chosen = self::chosen($options, $optionTypes, self::PLAN_OPTION_NAMES, 'plan');
+        return OptionChoice::pick($chosen, (string) ($settings['plan'] ?? ''), (string) ($settings['allowed_plans'] ?? ''), 'plan');
     }
 
-    public static function imageId(array $settings, array $options = []): ?string
+    /** @param array<string, string> $optionTypes */
+    public static function imageId(array $settings, array $options = [], array $optionTypes = []): ?string
     {
-        $id = self::option($options, self::IMAGE_OPTION_NAMES) ?? trim((string) ($settings['image'] ?? ''));
+        $chosen = self::chosen($options, $optionTypes, self::IMAGE_OPTION_NAMES, 'operating system');
+        $id = OptionChoice::pick($chosen, (string) ($settings['image'] ?? ''), (string) ($settings['allowed_images'] ?? ''), 'operating system');
         return $id === '' ? null : $id;
+    }
+
+    /**
+     * The user's other services in this Paymenter that use the extension, as the core checks a proxy origin against:
+     * active ones for a new order, active and suspended ones for a proxy that already exists.
+     *
+     * @return list<PanelRef>
+     */
+    public function ownServices(int $serviceId, int $userId, bool $includeSuspended = true): array
+    {
+        $out = [];
+        foreach ($this->panel->clientServiceIds($userId, $serviceId, $includeSuspended) as $id) {
+            $out[] = $this->ref($id, $userId);
+        }
+        return $out;
     }
 
     public static function isProxy(array $settings): bool
@@ -223,24 +262,21 @@ final class Provisioner
         return BillingCycle::resolve((string) ($settings['cycle'] ?? 'match'), $name, $months);
     }
 
-    public function spec(int $serviceId, int $userId, array $billing, array $settings, array $options, array $checkout): OrderSpec
+    /** @param array<string, string> $optionTypes */
+    public function spec(int $serviceId, int $userId, array $billing, array $settings, array $options, array $checkout, array $optionTypes = []): OrderSpec
     {
         $cycle = self::cycle($settings, $billing);
         $label = 'Paymenter service ' . $serviceId;
         if (self::isProxy($settings)) {
             // Your customer types the origin in at checkout, so it is checked to be one of this same user's own
             // active Clouduxe servers in this Paymenter before it is ever sent.
-            $own = [];
-            foreach ($this->panel->clientServiceIds($userId, $serviceId) as $id) {
-                $own[] = $this->ref($id, $userId);
-            }
             $origin = $this->manager->ownOrigin(
-                $own,
+                $this->ownServices($serviceId, $userId, false),
                 is_scalar($checkout[self::CHECKOUT_ORIGIN_IP] ?? null) ? (string) $checkout[self::CHECKOUT_ORIGIN_IP] : '',
                 is_scalar($checkout[self::CHECKOUT_ORIGIN_PORT] ?? null) ? (string) $checkout[self::CHECKOUT_ORIGIN_PORT] : '',
             );
             return new OrderSpec(
-                planId: self::planId($settings, $options),
+                planId: self::planId($settings, $options, $optionTypes),
                 billingCycleMonths: $cycle,
                 label: $label,
                 profile: trim((string) $settings['proxy_profile']),
@@ -250,10 +286,10 @@ final class Provisioner
         }
         $entered = is_scalar($checkout[self::CHECKOUT_HOSTNAME] ?? null) ? trim((string) $checkout[self::CHECKOUT_HOSTNAME]) : '';
         return new OrderSpec(
-            planId: self::planId($settings, $options),
+            planId: self::planId($settings, $options, $optionTypes),
             billingCycleMonths: $cycle,
             hostname: Hostname::choose($entered, (string) $serviceId, (string) ($settings['hostname_domain'] ?? '')),
-            imageId: self::imageId($settings, $options),
+            imageId: self::imageId($settings, $options, $optionTypes),
             label: $label,
         );
     }
@@ -264,13 +300,26 @@ final class Provisioner
         $this->panel->log($action, (array) Redactor::scrub(['service_id' => $serviceId]), Redactor::maskTokens($response), $success);
     }
 
-    private static function option(array $options, array $names): ?string
+    /**
+     * The value a plan or image option chose, or null. A value from an option of any type but select or radio is
+     * refused: it is whatever your customer typed.
+     *
+     * @param array<string, string> $types
+     */
+    private static function chosen(array $options, array $types, array $names, string $what): ?string
     {
         foreach ($options as $k => $v) {
-            if (is_string($k) && in_array(strtolower(trim($k)), $names, true) && is_scalar($v)) {
-                $v = trim((string) $v);
-                return $v === '' ? null : $v;
+            if (!is_string($k) || !in_array(strtolower(trim($k)), $names, true)) {
+                continue;
             }
+            $v = is_scalar($v) ? trim((string) $v) : '';
+            if ($v === '') {
+                return null;
+            }
+            if (!in_array($types[$k] ?? null, self::SELECT_TYPES, true)) {
+                OptionChoice::refuseFreeText($k, $what);
+            }
+            return $v;
         }
         return null;
     }

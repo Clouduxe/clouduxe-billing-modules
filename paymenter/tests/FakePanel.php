@@ -14,9 +14,17 @@ final class FakePanel implements Panel
     /** @var list<array{action: string, data: array, response: string, success: bool}> */
     public array $logs = [];
 
-    public function clientServiceIds(int $userId, int $excludeServiceId): array
+    /** @var array<int, list<int>> user id => that user's suspended services using the extension */
+    public array $suspendedServices = [];
+
+    /** @var list<array{user: int, exclude: int, suspended: bool}> every call, so tests see who asked */
+    public array $serviceQueries = [];
+
+    public function clientServiceIds(int $userId, int $excludeServiceId, bool $includeSuspended = false): array
     {
-        return array_values(array_filter($this->clientServices[$userId] ?? [], static fn (int $id): bool => $id !== $excludeServiceId));
+        $this->serviceQueries[] = ['user' => $userId, 'exclude' => $excludeServiceId, 'suspended' => $includeSuspended];
+        $ids = array_merge($this->clientServices[$userId] ?? [], $includeSuspended ? ($this->suspendedServices[$userId] ?? []) : []);
+        return array_values(array_filter($ids, static fn (int $id): bool => $id !== $excludeServiceId));
     }
 
     public function log(string $action, array $data, string $response, bool $success): void

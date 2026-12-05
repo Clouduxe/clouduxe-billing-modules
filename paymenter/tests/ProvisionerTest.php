@@ -36,6 +36,7 @@ final class ProvisionerTest extends TestCase
 
     private FakePanel $panel;
     private MemoryLinkStore $store;
+    private float $now = 1000.0;
 
     protected function setUp(): void
     {
@@ -43,9 +44,13 @@ final class ProvisionerTest extends TestCase
         $this->store = new MemoryLinkStore();
     }
 
+    /** A fake clock and sleep, so a wait for an action costs no real time. */
     private function provisioner(FakeGateway $api): Provisioner
     {
-        return new Provisioner(new ServiceManager($api, $this->store), $this->panel, self::INSTALL);
+        $manager = new ServiceManager($api, $this->store, null, 20, function (int $s): void {
+            $this->now += $s;
+        }, fn (): float => $this->now);
+        return new Provisioner($manager, $this->panel, self::INSTALL);
     }
 
     private function ref(int $serviceId = self::SERVICE, int $userId = self::USER): PanelRef
@@ -58,9 +63,14 @@ final class ProvisionerTest extends TestCase
         $this->store->put($this->ref(), new LinkState(Fixtures::ORDER_ID, Fixtures::SERVICE_ID));
     }
 
-    private function create(FakeGateway $api, array $settings = self::SETTINGS, array $checkout = ['hostname' => 'node1.acme.example'], array $billing = self::MONTHLY, array $options = []): void
+    private function create(FakeGateway $api, array $settings = self::SETTINGS, array $checkout = ['hostname' => 'node1.acme.example'], array $billing = self::MONTHLY, array $options = [], array $types = []): void
     {
-        $this->provisioner($api)->create(self::SERVICE, self::USER, $billing, $settings, $options, $checkout);
+        $this->provisioner($api)->create(self::SERVICE, self::USER, $billing, $settings, $options, $checkout, $types);
+    }
+
+    private function orderApi(): FakeGateway
+    {
+        return new FakeGateway(['listServicesByReference' => [], 'listOrdersByReference' => [], 'createOrder' => Fixtures::order('paid', Fixtures::SERVICE_ID, $this->ref())]);
     }
 
     // ---------------------------------------------------------------------------------------------------------------
@@ -115,12 +125,52 @@ final class ProvisionerTest extends TestCase
         }
     }
 
-    public function testSelectOptionsOverridePlanAndImage(): void
+    private const ALLOWED = ['allowed_plans' => 'vps-nvme-4-singapore, vps-nvme-8-mumbai', 'allowed_images' => 'debian-12'];
+    private const SELECTS = ['plan' => 'select', 'os' => 'radio'];
+
+    public function testSelectOptionsOnTheAllowListOverridePlanAndImage(): void
     {
-        $spec = $this->provisioner(new FakeGateway())->spec(self::SERVICE, self::USER, self::MONTHLY, self::SETTINGS, ['plan' => 'vps-nvme-4-singapore', 'os' => 'debian-12'], ['hostname' => 'node1']);
+        $spec = $this->provisioner(new FakeGateway())->spec(self::SERVICE, self::USER, self::MONTHLY, self::ALLOWED + self::SETTINGS, ['plan' => 'vps-nvme-4-singapore', 'os' => 'debian-12'], ['hostname' => 'node1'], self::SELECTS);
         $this->assertSame('vps-nvme-4-singapore', $spec->planId);
         $this->assertSame('debian-12', $spec->imageId);
         $this->assertSame('srv318.servers.example.net', $spec->hostname);
+    }
+
+    public function testAnOptionValueOffTheAllowListIsRefusedBeforeAnyOrder(): void
+    {
+        foreach ([['plan' => 'dedicated-epyc-64'], ['os' => 'windows-2022']] as $options) {
+            $api = $this->orderApi();
+            try {
+                $this->create($api, self::ALLOWED + self::SETTINGS, ['hostname' => 'node1.acme.example'], self::MONTHLY, $options, self::SELECTS);
+                $this->fail('expected a refusal for ' . json_encode($options));
+            } catch (ModuleException $e) {
+                $this->assertSame('cx_option_not_allowed', $e->errorCode);
+            }
+            $this->assertSame([], $api->callsTo('createOrder'));
+        }
+    }
+
+    public function testAPlanOptionThatIsNotASelectIsRefusedBeforeAnyOrder(): void
+    {
+        foreach ([['plan' => 'text'], ['plan' => 'slider'], []] as $types) {
+            $api = $this->orderApi();
+            try {
+                $this->create($api, self::ALLOWED + self::SETTINGS, ['hostname' => 'node1.acme.example'], self::MONTHLY, ['plan' => 'vps-nvme-8-mumbai'], $types);
+                $this->fail('expected a refusal for ' . json_encode($types));
+            } catch (ModuleException $e) {
+                $this->assertSame('cx_option_free_text', $e->errorCode);
+            }
+            $this->assertSame([], $api->callsTo('createOrder'));
+        }
+    }
+
+    public function testARerunCreateOnALinkedServiceBuildsNoSpec(): void
+    {
+        $this->linked();
+        $api = new FakeGateway(['getService' => Fixtures::service([], $this->ref())]);
+        // An off-list option would refuse if the spec were built; a linked service never builds it.
+        $this->create($api, self::SETTINGS, [], self::MONTHLY, ['plan' => 'dedicated-epyc-64'], self::SELECTS);
+        $this->assertSame([], $api->callsTo('createOrder'));
     }
 
     // ---------------------------------------------------------------------------------------------------------------
@@ -197,14 +247,33 @@ final class ProvisionerTest extends TestCase
             'getService' => Fixtures::service([], $this->ref()),
             'updateService' => Fixtures::service([], $this->ref()),
             'power' => Fixtures::action('power_off'),
+            'getAction' => Fixtures::action('power_off', 'succeeded'),
             'terminate' => Fixtures::action('terminate'),
         ]);
         $p = $this->provisioner($api);
         $p->suspend(self::SERVICE, self::USER);
         $this->assertSame(['metadata' => ['panelSuspended' => '1']], $api->callsTo('updateService')[0]['args'][1]);
         $this->assertSame('poweroff', $api->callsTo('power')[0]['args'][1]);
+        $this->assertCount(1, $api->callsTo('getAction'), 'the suspend waits for the power-off to finish');
         $p->terminate(self::SERVICE, self::USER);
         $this->assertSame('cxm1.paymenter.abc123def456.318.terminate.g0', $api->keysFor('terminate')[0]);
+    }
+
+    public function testASuspendWhosePowerOffNeverFinishesIsReportedAsPending(): void
+    {
+        $this->linked();
+        $api = new FakeGateway([
+            'getService' => Fixtures::service([], $this->ref()),
+            'updateService' => Fixtures::service([], $this->ref()),
+            'power' => Fixtures::action('power_off'),
+            'getAction' => Fixtures::action('power_off', 'running'),
+        ]);
+        try {
+            $this->provisioner($api)->suspend(self::SERVICE, self::USER);
+            $this->fail('a power-off still running must not be reported as suspended');
+        } catch (ModuleException $e) {
+            $this->assertSame('cx_suspend_pending', $e->errorCode);
+        }
     }
 
     public function testUpgradeUsesTheNewProductPlanAndSkipsTheSamePlan(): void
@@ -220,6 +289,74 @@ final class ProvisionerTest extends TestCase
         $this->assertSame('vps-nvme-8-mumbai', $api->callsTo('changePlan')[0]['args'][1]);
         $p->upgrade(self::SERVICE, self::USER, self::SETTINGS, []);
         $this->assertCount(1, $api->callsTo('changePlan'));
+    }
+
+    public function testADowngradeIsRefusedAndSaysTheServerStaysOnItsPlan(): void
+    {
+        $this->linked();
+        $api = new FakeGateway([
+            'getService' => Fixtures::service([], $this->ref()),
+            'listPlanOptions' => [['planId' => 'vps-nvme-8-mumbai']],
+        ]);
+        try {
+            $this->provisioner($api)->upgrade(self::SERVICE, self::USER, ['plan' => 'vps-nvme-2-mumbai'] + self::SETTINGS, []);
+            $this->fail('expected a refusal');
+        } catch (ModuleException $e) {
+            $this->assertStringContainsString('stays on plan vps-nvme-4-mumbai', $e->getMessage());
+            $this->assertStringContainsString('move it back', $e->getMessage());
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // A proxy's origin, checked again on unsuspend and upgrade
+
+    /** A suspended proxy (service 318, user 77) that forwards to 203.0.113.10, user 77's VPS (service 500). */
+    private function existingProxy(string $vpsIp, string $vpsStatus = 'active'): FakeGateway
+    {
+        $proxyRef = $this->ref();
+        $vpsRef = $this->ref(500, 77);
+        $this->store->put($proxyRef, new LinkState(null, 'p-1', null, true, [], null, null, '203.0.113.10', 27015));
+        $this->store->put($vpsRef, new LinkState(null, self::OWN_VPS));
+        $this->panel->suspendedServices = [77 => [500]];
+        $proxy = Fixtures::service(['id' => 'p-1', 'type' => 'proxy', 'server' => null, 'planId' => 'proxy-1', 'metadata' => $proxyRef->metadata() + ['panelSuspended' => '1']], $proxyRef);
+        $vps = Fixtures::service(['id' => self::OWN_VPS, 'status' => $vpsStatus, 'server' => ['ipv4' => [$vpsIp]] + Fixtures::service()['server']], $vpsRef);
+        return new FakeGateway([
+            'getService' => fn (string $id): array => $id === 'p-1' ? $proxy : $vps,
+            'updateService' => $proxy,
+            'listPlanOptions' => [['planId' => 'proxy-2']],
+            'changePlan' => Fixtures::action('plan_change'),
+        ]);
+    }
+
+    public function testUnsuspendAndUpgradeOfAProxyWhoseOriginLeftTheUserAreRefused(): void
+    {
+        $api = $this->existingProxy('198.51.100.7');
+        $p = $this->provisioner($api);
+        foreach ([
+            fn () => $p->unsuspend(self::SERVICE, self::USER),
+            fn () => $p->upgrade(self::SERVICE, self::USER, ['plan' => 'proxy-2'] + self::PROXY, []),
+        ] as $call) {
+            try {
+                $call();
+                $this->fail('expected a refusal');
+            } catch (ModuleException $e) {
+                $this->assertSame('origin_not_yours', $e->errorCode);
+            }
+        }
+        $this->assertSame([], $api->callsTo('updateService'));
+        $this->assertSame([], $api->callsTo('changePlan'));
+    }
+
+    public function testUnsuspendAndUpgradeOfAProxyWhoseOriginIsStillTheUsersRunAndPassTheServices(): void
+    {
+        $api = $this->existingProxy('203.0.113.10', 'suspended');
+        $p = $this->provisioner($api);
+        $p->unsuspend(self::SERVICE, self::USER);
+        $p->upgrade(self::SERVICE, self::USER, ['plan' => 'proxy-2'] + self::PROXY, []);
+        $this->assertCount(1, $api->callsTo('updateService'));
+        $this->assertCount(1, $api->callsTo('changePlan'));
+        $asked = array_filter($this->panel->serviceQueries, static fn (array $q): bool => $q['user'] === self::USER && $q['exclude'] === self::SERVICE && $q['suspended']);
+        $this->assertCount(2, $asked, 'unsuspend and upgrade each asked Paymenter for the user\'s active and suspended services');
     }
 
     // ---------------------------------------------------------------------------------------------------------------
@@ -248,6 +385,15 @@ final class ProvisionerTest extends TestCase
         $api = new FakeGateway(['getService' => $service, 'getUsage' => ['inboundBytes' => 0, 'outboundBytes' => 0, 'allowanceBytes' => null]]);
         $actions = $this->provisioner($api)->actions(self::SERVICE, self::USER, ['customer_rebuild' => '1'] + self::SETTINGS);
         $this->assertSame([], array_values(array_filter(array_column($actions, 'function'))));
+    }
+
+    public function testAServiceWithNothingOnClouduxeSaysSetUpThenDelayed(): void
+    {
+        $api = new FakeGateway(['listServicesByReference' => [], 'listOrdersByReference' => []]);
+        $p = $this->provisioner($api);
+        $this->assertSame('Your server is being set up.', $p->actions(self::SERVICE, self::USER, self::SETTINGS, 600)[0]['text']);
+        $this->assertSame('Your server is being set up.', $p->actions(self::SERVICE, self::USER, self::SETTINGS)[0]['text'], 'no age known: no claim of a delay');
+        $this->assertStringContainsString('delayed', $p->actions(self::SERVICE, self::USER, self::SETTINGS, Provisioner::DELAYED_AFTER_SECONDS + 1)[0]['text']);
     }
 
     public function testActionsNeverThrow(): void

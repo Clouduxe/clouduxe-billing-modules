@@ -133,4 +133,16 @@ final class SdkGatewayTest extends TestCase
         }
         $this->assertInstanceOf(SdkGateway::class, SdkGateway::connect(self::TOKEN, new RecordingTransport([])));
     }
+
+    public function testConnectLimitsCanOnlyBeLowered(): void
+    {
+        $send = static function (array $limits): RecordingTransport {
+            $t = new RecordingTransport([RecordingTransport::json(200, Fixtures::service())]);
+            SdkGateway::connect(self::TOKEN, $t, $limits)->getService(Fixtures::SERVICE_ID);
+            return $t;
+        };
+        $this->assertSame(15.0, (float) $send(['timeout' => 15])->requests[0]->timeout, 'a panel under a hard time limit lowers it');
+        $this->assertSame(30.0, (float) $send(['timeout' => 90])->requests[0]->timeout, 'never raised above the default');
+        $this->assertSame(30.0, (float) $send(['timeout' => 0])->requests[0]->timeout, 'never 0, which would mean no timeout at all');
+    }
 }

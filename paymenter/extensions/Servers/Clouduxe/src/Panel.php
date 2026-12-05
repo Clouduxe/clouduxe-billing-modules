@@ -8,11 +8,12 @@ namespace Clouduxe\BillingModules\Paymenter;
 interface Panel
 {
     /**
-     * The ids of the user's other active services whose product uses this extension.
+     * The ids of the user's other active services whose product uses this extension; with $includeSuspended also the
+     * suspended ones.
      *
      * @return list<int>
      */
-    public function clientServiceIds(int $userId, int $excludeServiceId): array;
+    public function clientServiceIds(int $userId, int $excludeServiceId, bool $includeSuspended = false): array;
 
     /**
      * Writes one entry to the application log. $data is already scrubbed of secrets.

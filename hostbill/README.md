@@ -4,7 +4,7 @@ Sell Clouduxe VPS and Dedicated servers to your customers from HostBill. When a 
 module orders the server on your Clouduxe account, paid from your Clouduxe wallet credit, and a client area widget
 shows your customer its status, addresses and traffic.
 
-> **Preview:** ordering, plan changes and termination start working when the Clouduxe public API opens them. This
+> **Preview:** the Clouduxe public API is not open yet, so the module cannot connect until it opens. Ordering, plan changes and termination start working when the API opens them. This
 > module is built from HostBill's public developer samples only (see "Sources"), and it refuses to run, rather than
 > guess, wherever those samples leave a gap. Try it with a sandbox token before you sell with it.
 

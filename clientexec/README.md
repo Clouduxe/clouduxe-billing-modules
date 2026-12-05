@@ -4,7 +4,7 @@ Sell Clouduxe VPS, Dedicated servers and DDoS-protected proxies to your customer
 package is activated, the plugin orders the server on your Clouduxe account, paid from your Clouduxe wallet credit,
 and shows your customer its address, status and power buttons on a Server tab of the package.
 
-> **Preview:** ordering, plan changes and termination start working when the Clouduxe public API opens them.
+> **Preview:** the Clouduxe public API is not open yet, so the module cannot connect until it opens. Ordering, plan changes and termination start working when the API opens them.
 
 ## What it does
 

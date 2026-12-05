@@ -1,0 +1,29 @@
+{
+    "name": "clouduxe/whmcs-module",
+    "description": "Clouduxe provisioning module for WHMCS. This file is for development and tests only: hosts install the bundled folder.",
+    "type": "project",
+    "license": "MIT",
+    "require": {
+        "php": ">=8.2",
+        "clouduxe/billing-modules-core": "*"
+    },
+    "require-dev": {
+        "phpunit/phpunit": "^10.5 || ^11.0"
+    },
+    "repositories": [
+        {"type": "path", "url": "../core", "options": {"symlink": true}}
+    ],
+    "autoload": {
+        "psr-4": {
+            "Clouduxe\\BillingModules\\Whmcs\\": "modules/servers/clouduxe/src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Clouduxe\\BillingModules\\Whmcs\\Tests\\": "tests/",
+            "Clouduxe\\BillingModules\\Core\\Tests\\": "../core/tests/"
+        }
+    },
+    "minimum-stability": "dev",
+    "prefer-stable": true
+}

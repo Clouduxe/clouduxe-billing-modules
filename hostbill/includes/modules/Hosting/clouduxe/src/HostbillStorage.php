@@ -11,7 +11,7 @@ use Clouduxe\BillingModules\Core\PanelRef;
 
 /**
  * The module's own storage in the HostBill database, through the PDO connection HostBill hands a module as
- * $this->db. Two tables, made with CREATE TABLE IF NOT EXISTS on first use and never dropped:
+ * $this->db. Two tables, made by Test Connection only (never from a lifecycle call, see connect()), and never dropped:
  *  - hb_clouduxe_links: each HostBill account's LinkState (the Clouduxe order and service it is tied to, the panel
  *    suspension and the idempotency key generations), as JSON. It is a table of its own, not an account field,
  *    because HostBill's public samples say an account field set in Create is saved, but not that one set in a later
@@ -28,33 +28,44 @@ final class HostbillStorage implements LinkStore
     public const LINKS = 'hb_clouduxe_links';
     public const SETTINGS = 'hb_clouduxe_settings';
 
-    private bool $ready = false;
+    /** @var \WeakMap<\PDO, true>|null the connections whose tables are known to exist, for the rest of the process */
+    private static ?\WeakMap $ready = null;
 
-    private function __construct(private readonly \PDO $db)
+    private function __construct(private readonly \PDO $db, private readonly bool $mayCreateTables)
     {
     }
 
     /**
-     * @param mixed $db what HostBill gave the module as $this->db
+     * @param mixed $db              what HostBill gave the module as $this->db
+     * @param bool  $mayCreateTables only for Test Connection: CREATE TABLE commits any open transaction in MySQL, even
+     *                               with IF NOT EXISTS, so the tables are never made from a lifecycle call, which
+     *                               HostBill may run inside its own transaction
      * @throws ModuleException when it is not a PDO connection
      */
-    public static function connect(mixed $db): self
+    public static function connect(mixed $db, bool $mayCreateTables = false): self
     {
         if (!$db instanceof \PDO) {
             throw ModuleException::configuration('Clouduxe: HostBill gave the module no database connection ($this->db is not PDO), so nothing was sent. The module keeps each account\'s link to Clouduxe in its own tables and does not run without them. Update HostBill, or contact Clouduxe support with your HostBill version.');
         }
-        return new self($db);
+        return new self($db, $mayCreateTables);
+    }
+
+    /** Whether both tables exist, from information_schema: a plain read, which commits nothing. */
+    public function tablesExist(): bool
+    {
+        $row = $this->run(
+            'SELECT COUNT(*) AS n FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN (?, ?)',
+            [self::LINKS, self::SETTINGS],
+        )->fetch(\PDO::FETCH_ASSOC);
+        return is_array($row) && (int) ($row['n'] ?? 0) === 2;
     }
 
     public function installId(): string
     {
         $id = $this->setting('install_id');
         if ($id === null) {
-            try {
-                $this->run('INSERT INTO `' . self::SETTINGS . '` (`name`, `value`) VALUES (?, ?)', ['install_id', bin2hex(random_bytes(6))]);
-            } catch (\Throwable) {
-                // Another request stored it first: read back the one that landed.
-            }
+            // When another request stored it first, this insert is ignored and both read back the one that landed.
+            $this->run('INSERT IGNORE INTO `' . self::SETTINGS . '` (`name`, `value`) VALUES (?, ?)', ['install_id', bin2hex(random_bytes(6))]);
             $id = $this->setting('install_id');
         }
         if ($id === null || preg_match('/\A[a-f0-9]{12}\z/', $id) !== 1) {
@@ -114,8 +125,16 @@ final class HostbillStorage implements LinkStore
 
     private function ensureTables(): void
     {
-        if ($this->ready) {
+        self::$ready ??= new \WeakMap();
+        if (isset(self::$ready[$this->db])) {
             return;
+        }
+        if ($this->tablesExist()) {
+            self::$ready[$this->db] = true;
+            return;
+        }
+        if (!$this->mayCreateTables || $this->db->inTransaction()) {
+            throw ModuleException::configuration('Clouduxe: the module\'s tables do not exist yet, so nothing was sent. Run Test Connection on the Clouduxe app (Settings, Apps) once: it makes them.');
         }
         $this->run(
             'CREATE TABLE IF NOT EXISTS `' . self::LINKS . '` ('
@@ -132,7 +151,7 @@ final class HostbillStorage implements LinkStore
             . 'PRIMARY KEY (`name`)'
             . ') ENGINE=InnoDB DEFAULT CHARSET=utf8mb4',
         );
-        $this->ready = true;
+        self::$ready[$this->db] = true;
     }
 
     private function setting(string $name): ?string

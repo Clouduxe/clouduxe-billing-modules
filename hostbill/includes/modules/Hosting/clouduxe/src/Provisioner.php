@@ -24,7 +24,7 @@ use Clouduxe\BillingModules\Core\UsageView;
  * Product options (vars):
  *  plan              the Clouduxe plan id; it carries the region (vps-nvme-4-mumbai). VPS and Dedicated only.
  *  image             the image id for new servers (ubuntu-24.04)
- *  cycle             1, 3, 6, 12, 24 or 36 months
+ *  cycle             one of CYCLE_LABELS: "1 month", "3 months", ... "36 months"
  *  hostname_domain   used when the account's domain is not a full name: srv<account id>.<domain>
  *
  * HostBill's public developer samples show the module only its own product options and per-account fields, and no
@@ -51,18 +51,13 @@ final class Provisioner
     }
 
     /**
-     * The address the module compares: the server's host name and the module's own folder. HostBill's public samples
-     * give a module no URL of the HostBill install, and this works the same from the cron and from a page.
-     */
-    public static function localAddress(string $moduleDir): string
-    {
-        return strtolower((string) php_uname('n')) . ':' . $moduleDir;
-    }
-
-    /**
      * The check ServiceManager runs before every change on Clouduxe: changes pause while the module runs at another
      * address than the one recorded, so a copy (staging, a restored backup) with the same token never acts on your
      * live customers' servers. Entering the new address in a product's "Confirm panel moved" option records it.
+     *
+     * HostBill's public samples give a module no URL of its HostBill, so the address is where the module runs:
+     * PanelAddress::local (host name, the module's folder, and the machine id where there is one). It works the same
+     * from the cron and from a page. An empty address pauses every change.
      *
      * @param \Closure(): string $currentAddress
      */
@@ -70,13 +65,62 @@ final class Provisioner
     {
         return static function () use ($panel, $currentAddress, $confirm): void {
             $current = PanelAddress::normalize((string) $currentAddress());
-            if ($current !== '' && PanelAddress::normalize($confirm) === $current && PanelAddress::normalize($panel->panelAddress()) !== $current) {
+            if ($current === '') {
+                throw new ModuleException(
+                    'Clouduxe: changes are paused because the module could not tell where it runs (no host name), so it cannot tell this HostBill from a copy.',
+                    ErrorCatalog::CUSTOMER_GENERIC,
+                    'cx_panel_moved',
+                );
+            }
+            if (PanelAddress::normalize($confirm) === $current && PanelAddress::normalize($panel->panelAddress()) !== $current) {
                 $panel->recordPanelAddress($current);
             }
             PanelAddress::guard($panel->panelAddress(), $current, static function (string $a) use ($panel): void {
                 $panel->recordPanelAddress($a);
-            }, 'enter ' . ($current !== '' ? $current : 'this address') . ' in the "Confirm panel moved" option of a Clouduxe product in HostBill, and save it.');
+            }, 'enter ' . $current . ' in the "Confirm panel moved" option of a Clouduxe product in HostBill, and save it.');
         };
+    }
+
+    /**
+     * Checks that the module was loaded for the account it believes, before anything is read or sent. The account id
+     * comes from $this->account_details, which HostBill's own samples never show, so two facts must agree with it:
+     *  - account_details' domain must equal the account's own domain field ($details), which the samples document;
+     *  - after Create, the reference written into the account's hidden "clouduxe_reference" field must be this
+     *    account's. A Create writes it; every later call refuses when it is missing or names another account.
+     * Missing or mismatched values refuse: a wrong id would act on another account's server.
+     *
+     * @return string this account's reference, for Create to write into the hidden field
+     * @throws ModuleException
+     */
+    public function checkAccount(int $accountId, mixed $accountDomain, mixed $detailsDomain, mixed $storedReference, bool $creating): string
+    {
+        self::requireAccount($accountId);
+        $fromAccount = self::domain($accountDomain);
+        $fromDetails = self::domain($detailsDomain);
+        if ($fromAccount === '' || $fromDetails === '' || $fromAccount !== $fromDetails) {
+            throw ModuleException::refused(
+                'Clouduxe: nothing was sent. HostBill loaded the module for account ' . $accountId . ' with domain "' . $fromAccount . '", but the account\'s domain field holds "' . $fromDetails . '". The module acts only when the two agree, so it never acts on another account\'s server. Give the account a domain (its server\'s hostname), or contact Clouduxe support with your HostBill version.',
+                ErrorCatalog::CUSTOMER_GENERIC,
+                'account_mismatch',
+            );
+        }
+        $expected = $this->ref($accountId)->reference();
+        $stored = is_scalar($storedReference) && $storedReference !== false ? trim((string) $storedReference) : '';
+        if ($stored === $expected || ($creating && $stored === '')) {
+            return $expected;
+        }
+        throw ModuleException::refused(
+            $stored === ''
+                ? 'Clouduxe: nothing was sent. This account has no Clouduxe reference yet, so the module cannot confirm it is acting on the right account. Run Create first: it finds a server already ordered for the account instead of ordering again.'
+                : 'Clouduxe: nothing was sent. This account\'s stored Clouduxe reference is ' . $stored . ', but HostBill loaded the module as ' . $expected . '. The module never acts on another account\'s server: contact Clouduxe support with your HostBill version.',
+            ErrorCatalog::CUSTOMER_GENERIC,
+            $stored === '' ? 'account_unpinned' : 'account_mismatch',
+        );
+    }
+
+    private static function domain(mixed $v): string
+    {
+        return is_string($v) ? strtolower(rtrim(trim($v), '.')) : '';
     }
 
     // ---------------------------------------------------------------------------------------------------------------
@@ -118,15 +162,14 @@ final class Provisioner
         return $this->manager->changePlan($this->ref($accountId), self::planId($vars), []);
     }
 
-    /** HostBill's ChangePassword: never sent. Root passwords are only ever emailed by Clouduxe. */
+    /** What HostBill shows for a password change, to whoever made it: it names no supplier. */
+    public const PASSWORD_NOT_APPLIED = 'The new password was not applied to the server. Please ask support for a root password reset.';
+
+    /** HostBill's ChangePassword: never sent. A client may trigger it, so its text names no supplier. */
     public function changePassword(int $accountId): never
     {
         self::requireAccount($accountId);
-        throw ModuleException::refused(
-            'Clouduxe: the new password was not sent to the server. Root passwords are never set or shown in HostBill: use the Clouduxe panel\'s password reset, and Clouduxe emails a new password to your Clouduxe account\'s owner address.',
-            ErrorCatalog::CUSTOMER_GENERIC,
-            'cx_password_not_sent',
-        );
+        throw ModuleException::refused(self::PASSWORD_NOT_APPLIED, self::PASSWORD_NOT_APPLIED, 'cx_password_not_sent');
     }
 
     // ---------------------------------------------------------------------------------------------------------------
@@ -181,6 +224,21 @@ final class Provisioner
         return $out;
     }
 
+    /**
+     * The widget's view, only once checkAccount() agrees the module was loaded for this account: otherwise a
+     * message, and nothing is read.
+     */
+    public function customerView(int $accountId, mixed $accountDomain, mixed $detailsDomain, mixed $storedReference, array $vars): array
+    {
+        try {
+            $this->checkAccount($accountId, $accountDomain, $detailsDomain, $storedReference, false);
+        } catch (ModuleException $e) {
+            $this->log('details', $accountId, $e->getMessage(), false);
+            return ['ready' => false, 'message' => ErrorCatalog::CUSTOMER_GENERIC, 'status' => 'Not set up yet', 'fields' => [], 'usage' => null];
+        }
+        return $this->view($accountId, $vars);
+    }
+
     public function testConnection(): Outcome
     {
         return $this->manager->testConnection();
@@ -217,14 +275,26 @@ final class Provisioner
         return $image === '' ? null : $image;
     }
 
-    /** The product's fixed Clouduxe cycle. HostBill's public samples hand a module no billing cycle to match. */
+    /** The labels of the cycle option. They are words, so a stored label can never be mistaken for a list index. */
+    public const CYCLE_LABELS = ['1 month', '3 months', '6 months', '12 months', '24 months', '36 months'];
+
+    /**
+     * The product's fixed Clouduxe cycle. HostBill's public samples hand a module no billing cycle to match.
+     *
+     * The samples compare a select option's value with its label, so the option holds "12 months". If a HostBill
+     * stored the list index instead (a bare number), it is refused, never read as months: index 3 would order 12.
+     */
     public static function cycle(array $vars): int
     {
         $setting = strtolower(trim(is_scalar($vars['cycle'] ?? null) ? (string) $vars['cycle'] : ''));
-        if ($setting === '' || $setting === '0' || $setting === 'match') {
-            throw ModuleException::refused('Set the Clouduxe billing cycle in the product\'s module options: 1, 3, 6, 12, 24 or 36 months.', ErrorCatalog::CUSTOMER_GENERIC, 'cycle_unavailable');
+        if (preg_match('/\A(\d+) months?\z/', $setting, $m) !== 1 || !in_array($setting, self::CYCLE_LABELS, true)) {
+            throw ModuleException::refused(
+                'The Clouduxe billing cycle option holds "' . preg_replace('/[^a-z0-9 ]/', '', $setting) . '", not one of ' . implode(', ', self::CYCLE_LABELS) . '. Pick one in the product\'s module options and save; if it was already picked, contact Clouduxe support with your HostBill version.',
+                ErrorCatalog::CUSTOMER_GENERIC,
+                'cycle_unavailable',
+            );
         }
-        return BillingCycle::resolve($setting, null);
+        return BillingCycle::resolve($m[1], null);
     }
 
     /** The order, built only when one is really placed. A plan that is not a VPS or Dedicated plan is refused first. */

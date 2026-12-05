@@ -14,6 +14,7 @@
 use Clouduxe\BillingModules\Core\ErrorCatalog;
 use Clouduxe\BillingModules\Core\ModuleException;
 use Clouduxe\BillingModules\Core\Outcome;
+use Clouduxe\BillingModules\Core\PanelAddress;
 use Clouduxe\BillingModules\Core\Redactor;
 use Clouduxe\BillingModules\Core\SdkGateway;
 use Clouduxe\BillingModules\Core\ServiceManager;
@@ -41,10 +42,10 @@ class clouduxe extends HostingModule
             'default' => '',
         ],
         'option3' => [
-            'name' => 'Clouduxe billing cycle (months)',
-            'value' => '1',
+            'name' => 'Clouduxe billing cycle',
+            'value' => '1 month',
             'type' => 'select',
-            'default' => ['1', '3', '6', '12', '24', '36'],
+            'default' => Provisioner::CYCLE_LABELS,
         ],
         'option4' => [
             'name' => 'Hostname domain (account 123 becomes srv123.this-domain)',
@@ -79,6 +80,13 @@ class clouduxe extends HostingModule
             'type' => 'input',
             'default' => false,
         ],
+        // Written by Create, and checked by every later call (see Provisioner::checkAccount).
+        'option4' => [
+            'name' => 'clouduxe_reference',
+            'value' => false,
+            'type' => 'hidden',
+            'default' => false,
+        ],
     ];
 
     protected $serverFields = [
@@ -109,14 +117,19 @@ class clouduxe extends HostingModule
         $this->cxProvisioner = null;
     }
 
+    /** The only call that may make the module's tables (see HostbillStorage::connect). */
     public function testConnection()
     {
-        return $this->attempt('test_connection', static fn (Provisioner $p): Outcome => $p->testConnection(), false);
+        return $this->attempt('test_connection', static fn (Provisioner $p): Outcome => $p->testConnection(), false, false, null, true);
     }
 
+    /** Writes this account's reference into its hidden field before ordering: every later call checks it. */
     public function Create()
     {
-        return $this->attempt('create', fn (Provisioner $p, int $id): Outcome => $p->create($id, $this->cxVars(), $this->cxDomain()));
+        return $this->attempt('create', function (Provisioner $p, int $id, string $reference): Outcome {
+            $this->details['option4']['value'] = $reference;
+            return $p->create($id, $this->cxVars(), $this->cxDomain());
+        }, true, true);
     }
 
     public function Suspend()
@@ -140,10 +153,13 @@ class clouduxe extends HostingModule
         return $this->attempt('change_package', fn (Provisioner $p, int $id): Outcome => $p->changePackage($id, $this->cxVars()));
     }
 
-    /** A new password is never sent: the call fails with the reason, and the password is not kept. */
+    /**
+     * A new password is never sent, and the password is not kept. A client may be able to trigger this, so whatever
+     * the reason, HostBill shows only Provisioner::PASSWORD_NOT_APPLIED, which names no supplier; the detail is logged.
+     */
     public function ChangePassword($newpassword)
     {
-        return $this->attempt('change_password', static fn (Provisioner $p, int $id): Outcome => $p->changePassword($id));
+        return $this->attempt('change_password', static fn (Provisioner $p, int $id): Outcome => $p->changePassword($id), true, false, Provisioner::PASSWORD_NOT_APPLIED);
     }
 
     /** The product's plan list, as a "loadable" option: [[id, label], ...], or false with an error. */
@@ -161,7 +177,7 @@ class clouduxe extends HostingModule
     public function cxCustomerView(): array
     {
         try {
-            return $this->cxProvisioner()->view($this->cxAccountId(), $this->cxVars());
+            return $this->cxProvisioner()->customerView($this->cxAccountId(), $this->cxAccountDomain(), $this->details['option3']['value'] ?? null, $this->details['option4']['value'] ?? null, $this->cxVars());
         } catch (\Throwable) {
             return ['ready' => false, 'message' => ErrorCatalog::CUSTOMER_GENERIC, 'status' => '', 'fields' => [], 'usage' => null];
         }
@@ -171,17 +187,27 @@ class clouduxe extends HostingModule
      * Runs one call and reports it the way HostBill expects: true with addInfo(), or false with addError(). The
      * messages never hold the token or client details.
      *
-     * @param \Closure(Provisioner, int): Outcome $fn
+     * With an account, the module first checks it was loaded for that account (Provisioner::checkAccount): the
+     * domains must agree, and the reference Create wrote into the hidden field must be this account's. Otherwise
+     * nothing is read or sent.
+     *
+     * @param \Closure(Provisioner, int, string): Outcome $fn gets the account's reference as its third argument
+     * @param ?string $publicError    for a call a client may trigger: the only text HostBill shows when it fails
+     * @param bool    $mayCreateTables only for Test Connection (see HostbillStorage::connect)
      */
-    private function attempt(string $action, \Closure $fn, bool $needsAccount = true): bool
+    private function attempt(string $action, \Closure $fn, bool $needsAccount = true, bool $creating = false, ?string $publicError = null, bool $mayCreateTables = false): bool
     {
         $accountId = $this->cxAccountId();
         try {
+            $reference = '';
             if ($needsAccount) {
                 Provisioner::requireAccount($accountId);
             }
-            $p = $this->cxProvisioner();
-            $outcome = $fn($p, $accountId);
+            $p = $this->cxProvisioner($mayCreateTables);
+            if ($needsAccount) {
+                $reference = $p->checkAccount($accountId, $this->cxAccountDomain(), $this->details['option3']['value'] ?? null, $this->details['option4']['value'] ?? null, $creating);
+            }
+            $outcome = $fn($p, $accountId, $reference);
             $this->addInfo(Redactor::maskTokens($outcome->adminMessage));
             return true;
         } catch (\Throwable $e) {
@@ -189,24 +215,34 @@ class clouduxe extends HostingModule
             if ($this->cxProvisioner !== null) {
                 $this->cxProvisioner->log($action, $accountId, $message, false);
             }
-            $this->addError($message);
+            $this->addError($publicError ?? $message);
             return false;
         }
     }
 
-    /** Built once per connect(). The storage comes first: without HostBill's PDO connection nothing is sent. */
-    private function cxProvisioner(): Provisioner
+    /**
+     * Built once per connect(); Test Connection builds its own, as the only one allowed to make the tables. The
+     * storage comes first: without HostBill's PDO connection nothing is sent.
+     */
+    private function cxProvisioner(bool $mayCreateTables = false): Provisioner
     {
-        if ($this->cxProvisioner !== null) {
+        if ($this->cxProvisioner !== null && !$mayCreateTables) {
             return $this->cxProvisioner;
         }
-        $storage = HostbillStorage::connect(isset($this->db) ? $this->db : null);
+        $storage = HostbillStorage::connect(isset($this->db) ? $this->db : null, $mayCreateTables);
         if ($this->cxToken === '') {
             throw ModuleException::configuration('Clouduxe: paste a Clouduxe API token in the Password field of this app (Settings, Apps).');
         }
         $runtime = new HostbillRuntime($storage);
-        $guard = Provisioner::writeGuard($runtime, static fn (): string => Provisioner::localAddress(__DIR__), self::cxScalar($this->options['option5']['value'] ?? ''));
+        $guard = Provisioner::writeGuard($runtime, static fn (): string => PanelAddress::local(__DIR__), self::cxScalar($this->options['option5']['value'] ?? ''));
         return $this->cxProvisioner = new Provisioner(new ServiceManager(SdkGateway::connect($this->cxToken), $storage, $guard), $runtime, $storage->installId());
+    }
+
+    /** The domain HostBill loaded the module with, checked against the account's own domain field. */
+    private function cxAccountDomain(): mixed
+    {
+        $details = isset($this->account_details) && is_array($this->account_details) ? $this->account_details : [];
+        return $details['domain'] ?? null;
     }
 
     /** The account id HostBill loaded the module for; 0 when it gave none, and then every call is refused. */

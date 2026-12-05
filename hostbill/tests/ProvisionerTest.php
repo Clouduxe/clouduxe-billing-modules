@@ -8,6 +8,7 @@ use Clouduxe\BillingModules\Core\ApiFailure;
 use Clouduxe\BillingModules\Core\ErrorCatalog;
 use Clouduxe\BillingModules\Core\LinkState;
 use Clouduxe\BillingModules\Core\ModuleException;
+use Clouduxe\BillingModules\Core\PanelAddress;
 use Clouduxe\BillingModules\Core\PanelRef;
 use Clouduxe\BillingModules\Core\ServiceManager;
 use Clouduxe\BillingModules\Core\Tests\Support\FakeGateway;
@@ -26,7 +27,7 @@ final class ProvisionerTest extends TestCase
     private const VARS = [
         'plan' => 'vps-nvme-4-mumbai',
         'image' => 'ubuntu-24.04',
-        'cycle' => '1',
+        'cycle' => '1 month',
         'hostname_domain' => 'servers.example.net',
     ];
 
@@ -192,8 +193,11 @@ final class ProvisionerTest extends TestCase
 
     public function testTheCycleIsTheFixedOptionAndAnEmptyPlanIsRefused(): void
     {
-        $this->assertSame(36, Provisioner::cycle(['cycle' => '36']));
-        foreach (['', 'match', '2'] as $setting) {
+        $this->assertSame(36, Provisioner::cycle(['cycle' => '36 months']));
+        $this->assertSame(12, Provisioner::cycle(['cycle' => '12 Months']));
+        $this->assertSame(1, Provisioner::cycle(['cycle' => '1 month']));
+        // A bare number would be a list index if HostBill stored one: index 3 is "12 months", so it is never read as months.
+        foreach (['', 'match', '2', '1', '3', '36', '2 months', '1 months', '12 months!'] as $setting) {
             try {
                 Provisioner::cycle(['cycle' => $setting]);
                 $this->fail('expected a refusal for ' . $setting);
@@ -321,6 +325,10 @@ final class ProvisionerTest extends TestCase
             $this->fail('expected a refusal');
         } catch (ModuleException $e) {
             $this->assertSame('cx_password_not_sent', $e->errorCode);
+            // A client may trigger it: both texts are the one neutral message, naming no supplier.
+            $this->assertSame(Provisioner::PASSWORD_NOT_APPLIED, $e->getMessage());
+            $this->assertSame(Provisioner::PASSWORD_NOT_APPLIED, $e->customerMessage);
+            $this->assertStringNotContainsStringIgnoringCase('clouduxe', $e->getMessage());
         }
         $this->assertSame([], $api->calls);
     }
@@ -398,9 +406,147 @@ final class ProvisionerTest extends TestCase
         $this->assertSame(strtolower($this->address), $this->panel->address);
     }
 
-    public function testTheLocalAddressIsTheHostAndTheModuleFolder(): void
+    public function testAnEmptyAddressPausesEveryChangeAndRecordsNothing(): void
     {
-        $this->assertSame(strtolower((string) php_uname('n')) . ':/x/clouduxe', Provisioner::localAddress('/x/clouduxe'));
+        $this->linked();
+        $this->address = '';
+        $this->confirm = '';
+        $api = new FakeGateway(['getService' => Fixtures::service([], $this->ref()), 'terminate' => Fixtures::action('terminate'), 'updateService' => Fixtures::service([], $this->ref()), 'power' => Fixtures::action('power_off')]);
+        $p = $this->provisioner($api);
+        foreach ([fn () => $p->terminate(self::ACCOUNT), fn () => $p->suspend(self::ACCOUNT)] as $call) {
+            try {
+                $call();
+                $this->fail('expected a pause');
+            } catch (ModuleException $e) {
+                $this->assertSame('cx_panel_moved', $e->errorCode);
+            }
+        }
+        $this->assertSame([], $api->callsTo('terminate'));
+        $this->assertSame([], $api->callsTo('updateService'));
+        $this->assertSame([], $this->panel->recorded, 'an empty address is never recorded');
+        $this->assertTrue($p->view(self::ACCOUNT, self::VARS)['ready'], 'reading still works');
+
+        // With an address, the same call runs.
+        $this->address = self::ADDRESS;
+        $this->provisioner($api)->terminate(self::ACCOUNT);
+        $this->assertCount(1, $api->callsTo('terminate'));
+    }
+
+    public function testTheModuleAddressIsWhereItRunsAndEmptyWithoutAHostName(): void
+    {
+        $dir = '/var/www/hostbill/includes/modules/Hosting/clouduxe';
+        $here = PanelAddress::local($dir, 'web1');
+        $this->assertStringStartsWith('web1:' . $dir, $here);
+        // A database copy restored on another machine or into another folder is another address.
+        $this->assertNotSame($here, PanelAddress::local($dir, 'staging'));
+        $this->assertNotSame($here, PanelAddress::local('/var/www/hostbill-copy/includes/modules/Hosting/clouduxe', 'web1'));
+        $this->assertSame('', PanelAddress::local($dir, ''), 'no host name: no address, so changes pause');
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // The account HostBill loaded the module for: both directions
+
+    public function testTheDomainsMustAgreeBeforeAnything(): void
+    {
+        $p = $this->provisioner($this->orderApi());
+        $ref = $this->ref()->reference();
+        $this->assertSame($ref, $p->checkAccount(self::ACCOUNT, 'Node1.Acme.Example.', 'node1.acme.example', $ref, false), 'case and a trailing dot do not matter');
+        foreach ([
+            ['node1.acme.example', 'node2.acme.example'],
+            ['', 'node1.acme.example'],
+            ['node1.acme.example', ''],
+            [null, 'node1.acme.example'],
+            ['node1.acme.example', false],
+            [['node1.acme.example'], 'node1.acme.example'],
+        ] as [$fromAccount, $fromDetails]) {
+            try {
+                $p->checkAccount(self::ACCOUNT, $fromAccount, $fromDetails, $ref, false);
+                $this->fail('expected a refusal');
+            } catch (ModuleException $e) {
+                $this->assertSame('account_mismatch', $e->errorCode);
+                $this->assertSame(ErrorCatalog::CUSTOMER_GENERIC, $e->customerMessage);
+            }
+        }
+        // Missing domains refuse a Create too.
+        try {
+            $p->checkAccount(self::ACCOUNT, null, null, '', true);
+            $this->fail('expected a refusal');
+        } catch (ModuleException $e) {
+            $this->assertSame('account_mismatch', $e->errorCode);
+        }
+    }
+
+    public function testCreatePinsTheReferenceAndLaterCallsNeedIt(): void
+    {
+        $p = $this->provisioner($this->orderApi());
+        $ref = $this->ref()->reference();
+        $this->assertSame('hostbill:abc123def456:9031', $ref);
+
+        // Create: an empty field passes and gets this account's reference; the same reference passes again.
+        $this->assertSame($ref, $p->checkAccount(self::ACCOUNT, 'node1.acme.example', 'node1.acme.example', null, true));
+        $this->assertSame($ref, $p->checkAccount(self::ACCOUNT, 'node1.acme.example', 'node1.acme.example', false, true));
+        $this->assertSame($ref, $p->checkAccount(self::ACCOUNT, 'node1.acme.example', 'node1.acme.example', $ref, true));
+        // A later call with the pinned reference passes.
+        $this->assertSame($ref, $p->checkAccount(self::ACCOUNT, 'node1.acme.example', 'node1.acme.example', $ref, false));
+
+        // Missing after Create: refused.
+        foreach (['', null, false] as $stored) {
+            try {
+                $p->checkAccount(self::ACCOUNT, 'node1.acme.example', 'node1.acme.example', $stored, false);
+                $this->fail('expected a refusal');
+            } catch (ModuleException $e) {
+                $this->assertSame('account_unpinned', $e->errorCode);
+            }
+        }
+        // Another account's reference (HostBill loaded the module with the wrong id): refused, Create included.
+        $other = $this->ref(9032)->reference();
+        foreach ([false, true] as $creating) {
+            try {
+                $p->checkAccount(self::ACCOUNT, 'node1.acme.example', 'node1.acme.example', $other, $creating);
+                $this->fail('expected a refusal');
+            } catch (ModuleException $e) {
+                $this->assertSame('account_mismatch', $e->errorCode);
+                $this->assertSame(ErrorCatalog::CUSTOMER_GENERIC, $e->customerMessage);
+            }
+        }
+        try {
+            $p->checkAccount(0, 'node1.acme.example', 'node1.acme.example', $ref, false);
+            $this->fail('expected a refusal');
+        } catch (ModuleException $e) {
+            $this->assertSame('account_id_missing', $e->errorCode);
+        }
+    }
+
+    public function testTheAccountCheckReadsAndSendsNothing(): void
+    {
+        $api = $this->orderApi();
+        $p = $this->provisioner($api);
+        foreach ([['a.example', 'b.example', ''], ['a.example', 'a.example', 'hostbill:abc123def456:1']] as [$from, $field, $stored]) {
+            try {
+                $p->checkAccount(self::ACCOUNT, $from, $field, $stored, false);
+            } catch (ModuleException) {
+            }
+        }
+        $this->assertSame([], $api->calls);
+        $this->assertSame([], $this->store->rows);
+        $this->assertSame([], $this->panel->recorded);
+    }
+
+    public function testTheCustomerViewIsShownOnlyForThePinnedAccount(): void
+    {
+        $this->linked();
+        $api = new FakeGateway(['getService' => Fixtures::service([], $this->ref()), 'getUsage' => ['inboundBytes' => 0, 'outboundBytes' => 0, 'allowanceBytes' => null, 'periodEnd' => '2026-12-31']]);
+        $p = $this->provisioner($api);
+        $ref = $this->ref()->reference();
+        foreach ([['node1.acme.example', 'node2.acme.example', $ref], ['node1.acme.example', 'node1.acme.example', ''], ['node1.acme.example', 'node1.acme.example', $this->ref(9032)->reference()]] as [$from, $field, $stored]) {
+            $view = $p->customerView(self::ACCOUNT, $from, $field, $stored, self::VARS);
+            $this->assertFalse($view['ready']);
+            $this->assertSame(ErrorCatalog::CUSTOMER_GENERIC, $view['message']);
+            $this->assertSame([], $view['fields']);
+        }
+        $this->assertSame([], $api->calls, 'nothing is read for an account the module cannot confirm');
+        $this->assertTrue($p->customerView(self::ACCOUNT, 'node1.acme.example', 'node1.acme.example', $ref, self::VARS)['ready']);
+        $this->assertNotSame([], $api->calls);
     }
 
     // ---------------------------------------------------------------------------------------------------------------
@@ -417,6 +563,64 @@ final class ProvisionerTest extends TestCase
                 $this->assertStringContainsString('no database connection', $e->getMessage());
             }
         }
+    }
+
+    public function testOnlyTestConnectionMakesTheTablesAndNeverInsideATransaction(): void
+    {
+        // A lifecycle call on a database without the tables: refused, nothing made.
+        $pdo = new SqlitePdo();
+        $storage = HostbillStorage::connect($pdo);
+        foreach ([fn () => $storage->load($this->ref()), fn () => $storage->save($this->ref(), new LinkState()), fn () => $storage->installId(), fn () => $storage->recordPanelAddress('x')] as $call) {
+            try {
+                $call();
+                $this->fail('expected a refusal');
+            } catch (ModuleException $e) {
+                $this->assertSame(ModuleException::FINAL, $e->retry);
+                $this->assertStringContainsString('Run Test Connection', $e->getMessage());
+            }
+        }
+        // Test Connection inside an open transaction: refused too, and the transaction is left open.
+        $pdo->beginTransaction();
+        try {
+            HostbillStorage::connect($pdo, true)->installId();
+            $this->fail('expected a refusal');
+        } catch (ModuleException $e) {
+            $this->assertStringContainsString('Run Test Connection', $e->getMessage());
+        }
+        $this->assertTrue($pdo->inTransaction());
+        $pdo->rollBack();
+        $this->assertSame([], $pdo->creates);
+        $this->assertFalse($storage->tablesExist());
+
+        // Test Connection outside a transaction makes them; then lifecycle calls work and make nothing more.
+        $id = HostbillStorage::connect($pdo, true)->installId();
+        $this->assertCount(2, $pdo->creates);
+        $this->assertMatchesRegularExpression('/\A[a-f0-9]{12}\z/', $id);
+        $storage = HostbillStorage::connect($pdo);
+        $this->assertSame($id, $storage->installId(), 'the install id is made once');
+        $state = $storage->load($this->ref());
+        $state->serviceId = Fixtures::SERVICE_ID;
+        $storage->save($this->ref(), $state);
+        $this->assertSame(Fixtures::SERVICE_ID, $storage->load($this->ref())->serviceId);
+        $storage->recordPanelAddress('web1:/a');
+        $storage->recordPanelAddress('web1:/b');
+        $this->assertSame('web1:/b', $storage->panelAddress());
+        $this->assertCount(2, $pdo->creates);
+
+        // Tables made by an earlier request (another process) are found from information_schema, with no CREATE, even
+        // inside HostBill's transaction.
+        $other = new SqlitePdo();
+        $other->exec('CREATE TABLE `hb_clouduxe_links` (`account_id` INT NOT NULL PRIMARY KEY, `state` TEXT NOT NULL, `updated_at` DATETIME NULL)');
+        $other->exec('CREATE TABLE `hb_clouduxe_settings` (`name` VARCHAR(64) NOT NULL PRIMARY KEY, `value` VARCHAR(255) NOT NULL)');
+        $other->beginTransaction();
+        $state = HostbillStorage::connect($other)->load($this->ref());
+        $this->assertNull($state->serviceId);
+        $state->serviceId = Fixtures::SERVICE_ID;
+        HostbillStorage::connect($other)->save($this->ref(), $state);
+        $this->assertTrue($other->inTransaction(), 'inside HostBill\'s transaction the module neither commits nor ends it');
+        $other->commit();
+        $this->assertSame(Fixtures::SERVICE_ID, HostbillStorage::connect($other)->load($this->ref())->serviceId);
+        $this->assertSame([], $other->creates);
     }
 
     public function testTheCustomerViewIsReadOnlyAndHasNoClouduxeIds(): void

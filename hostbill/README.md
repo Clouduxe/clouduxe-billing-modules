@@ -17,7 +17,7 @@ shows your customer its status, addresses and traffic.
 | Unsuspend | Clears the mark and boots the server. |
 | Terminate | Terminates the service at once. The current period is not refunded; the server and its data are deleted. |
 | Change package (upgrade) | Changes to the new product's plan. The charge for the rest of the period is paid from wallet credit. |
-| Change password | Fails with the reason: passwords are never sent to the server (see "How things behave"). |
+| Change password | Fails, and shows only "The new password was not applied to the server. Please ask support for a root password reset." Passwords are never sent to the server (see "How things behave"). |
 | Server widget (client area) | Status, IP addresses, hostname, OS, region and traffic this period. Read only. |
 
 If Terminate, Suspend or Unsuspend finds no stored link to Clouduxe (an order whose answer was lost), the module first
@@ -30,6 +30,8 @@ that there is nothing to do.
 - HostBill must hand the module the account's id (`$this->account_details['id']`) and a PDO database connection
   (`$this->db`). Third-party HostBill modules use both, but HostBill's own public samples show neither (see
   "Sources"), so the module refuses every call, before anything is sent, when either is missing.
+- Every account needs a domain (the server's hostname). Because the account id comes from outside HostBill's samples,
+  the module checks it against two facts before it reads or sends anything (see "Which account the module acts on").
 - HostBill on one host at a fixed path (see "What it can't do").
 - A Clouduxe account with wallet credit in its billing currency, and ordering through the API switched on (Clouduxe
   panel, API settings).
@@ -38,8 +40,11 @@ that there is nothing to do.
 
 1. Download `clouduxe-hostbill.zip` and unzip it into your HostBill folder. It adds
    `includes/modules/Hosting/clouduxe/`.
-2. Activate the Clouduxe hosting module in HostBill's module settings. It makes its two
-   tables (`hb_clouduxe_links` and `hb_clouduxe_settings`) the first time it runs.
+2. Activate the Clouduxe hosting module in HostBill's module settings.
+3. Add the app and run **Test Connection** once (see "Add the app"). Test Connection makes the module's two tables
+   (`hb_clouduxe_links` and `hb_clouduxe_settings`). No other call makes them: in MySQL, CREATE TABLE commits any open
+   transaction, and HostBill may run a lifecycle call inside its own. Until the tables exist, every call is refused
+   with a message that says to run Test Connection, and nothing is sent.
 
 ## Make the API token
 
@@ -63,7 +68,7 @@ old token placed. Wait until every pending account shows its server.
 
 In HostBill, open Settings, Apps, and add an app for **Clouduxe**. Paste the API token in the field labelled
 **Clouduxe API token** (HostBill's Password field). The module never writes it to a log. Use **Test Connection**: it
-names any missing scope.
+names any missing scope, and the first time it also makes the module's tables.
 
 ## Set up a product
 
@@ -73,8 +78,8 @@ names any missing scope.
      `vps-nvme-4-mumbai` and `vps-nvme-4-singapore` are the same size in two regions. Make one product per plan and
      region.
    - **Operating system:** the image id new servers get, such as `ubuntu-24.04`.
-   - **Clouduxe billing cycle:** the period ordered on Clouduxe: 1, 3, 6, 12, 24 or 36 months. Pick the same length
-     your customer pays for.
+   - **Clouduxe billing cycle:** the period ordered on Clouduxe: 1 month, 3, 6, 12, 24 or 36 months. Pick the same
+     length your customer pays for (see "Before you sell" below).
    - **Hostname domain:** for accounts whose domain is not a full hostname. Account 123 becomes `srv123.<this domain>`.
      When it is empty, the account's domain must be a full hostname such as `server1.example.com`.
    - **Confirm panel moved:** leave empty (see "Copies of HostBill" below).
@@ -82,13 +87,53 @@ names any missing scope.
    in the client area.
 4. The account's domain is the server's hostname.
 
+### Before you sell
+
+- **Create accounts only after payment.** Create orders the server and pays for it from your Clouduxe wallet credit
+  at once. Set the product to create the account when the order is paid, never when it is placed, or an unpaid order
+  spends your credit.
+- **One billing cycle per product.** The Clouduxe billing cycle is fixed per product: the module cannot see which
+  cycle your customer picked. Offer your customer only the cycle that matches it, or keep the Clouduxe cycle at
+  1 month, which renews monthly from your wallet credit whatever your customer pays for.
+- **Always run Terminate before you delete.** Deleting a product, an account or a client in HostBill does not call
+  the module, so the server keeps running and renewing from your wallet credit. Terminate each Clouduxe account first,
+  then delete.
+- **Turn off client password changes** on Clouduxe products. They are never applied (see "How things behave").
+
+### Which account the module acts on
+
+The account id comes from `$this->account_details`, which HostBill's own samples never show. A wrong id would act on
+another account's server, so before every call the module checks two things, and refuses with nothing read or sent
+when either is missing or disagrees:
+
+- The domain HostBill loaded the module with (`account_details`) must equal the account's own domain field. An account
+  without a domain is refused.
+- Create writes the account's Clouduxe reference (`hostbill:<install id>:<account id>`) into a hidden account field,
+  `clouduxe_reference`. Every later call, and the client area widget, refuses when that field is empty or names
+  another account. If an account was made before this field existed, run Create on it once: it finds the server
+  already ordered for the account instead of ordering again, and writes the field.
+
 ### Copies of HostBill (staging, restored backups)
 
 A copy of your HostBill database carries the same API token and the same account ids, so its cron could suspend or
 terminate your live customers' servers. HostBill's public samples give a module no address of its HostBill, so the
-module records where it runs: the server's host name and the module's folder, such as
-`web1:/var/www/hostbill/includes/modules/hosting/clouduxe`. When it later runs on another host or in another folder,
-every change on Clouduxe pauses with a message that names the new place.
+module records where it runs, from facts a database copy cannot carry: the server's host name, the module's folder,
+and a short hash of the machine id (`/etc/machine-id`) where the system has one, such as
+`web1:/var/www/hostbill/includes/modules/hosting/clouduxe+3f9a0c12`. When it later runs somewhere else, every change
+on Clouduxe pauses with a message that names the new place. Reading (the widget, Test Connection) still works.
+
+What the check catches, and what it cannot:
+
+- **Caught:** a copy on another machine with another host name; a copy in another folder; a copy on a machine with
+  another machine id (most cloud images make a new one for every new machine), even when the host name was kept.
+- **Caught:** a machine that reports no host name: the module cannot tell itself from a copy, so changes pause.
+- **Not caught:** a full clone of the machine that keeps its host name, folder and machine id, such as a disk image
+  or VM snapshot started a second time. It looks the same as the original in every way the module can see.
+- **Not caught:** a copy run on the same machine, in the same folder, as the original (for example a database
+  restored over the live one).
+
+So the first step on any copy is always the same, whatever the check says: change the app's token to a sandbox token
+(`cxk_test_`) before the copy's cron runs.
 
 - On a copy: do not confirm. Change the app's token to a sandbox token (`cxk_test_`) instead.
 - If you really moved HostBill: enter the place the message names in the **Confirm panel moved** option of any
@@ -112,8 +157,10 @@ every change on Clouduxe pauses with a message that names the new place.
   back to its old product so HostBill and Clouduxe agree, and ask Clouduxe support for the downgrade. Offer only
   upgrade paths to avoid this. A VPS gets its new memory and disk at its next power cycle. A plan change already
   waiting is not sent again.
-- **Passwords are never sent or shown.** HostBill's Change password fails with the reason, and the new password goes
-  nowhere. HostBill may keep an account password of its own for the account: it is not the server's password, so leave
+- **Passwords are never sent or shown.** HostBill's Change password fails, and the new password goes nowhere. HostBill
+  may let a client start it, so whatever the reason, it shows only "The new password was not applied to the server.
+  Please ask support for a root password reset.", which names no supplier; the detail goes to PHP's error log. Turn
+  off client password changes on Clouduxe products. HostBill may keep an account password of its own for the account: it is not the server's password, so leave
   it out of your welcome email. Root password resets run in the Clouduxe panel, and Clouduxe emails the new password
   to your Clouduxe account's owner address.
 - **Where the link lives.** The module's `hb_clouduxe_links` table holds, for each account, the Clouduxe order and
@@ -167,8 +214,13 @@ Every error names what went wrong, the Clouduxe error code and a request id. Quo
 | is a proxy plan | Pick a VPS or Dedicated plan: this module sells no proxies. |
 | This plan is sold out | Pick another plan or region, or try later. |
 | The outcome is not known. Run it again | Run Create again: it will not run twice. |
-| Set the Clouduxe billing cycle | Pick a Clouduxe billing cycle in the product's module options. |
+| The Clouduxe billing cycle option holds | Pick a Clouduxe billing cycle in the product's module options, and save. |
+| the module's tables do not exist yet | Run Test Connection on the Clouduxe app once: it makes them. |
+| HostBill loaded the module for account ... with domain | Give the account a domain (its server's hostname) in HostBill. If it has one, contact Clouduxe support with your HostBill version. |
+| This account has no Clouduxe reference yet | Run Create on the account once: it finds a server already ordered instead of ordering again. |
+| stored Clouduxe reference is ... but HostBill loaded the module as | Nothing was sent. Contact Clouduxe support with your HostBill version. |
 | changes are paused because this panel now runs at | See "Copies of HostBill" above. |
+| changes are paused because the module could not tell where it runs | The machine reports no host name. Give it one. |
 
 ## Uninstall
 

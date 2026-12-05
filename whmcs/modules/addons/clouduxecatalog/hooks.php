@@ -2,8 +2,8 @@
 
 /**
  * Hooks of the Clouduxe admin page (developers.whmcs.com/hooks-reference/):
- *  - DailyCronJob: compares each product made on the admin page with today's Clouduxe cost and stock, keeps the result
- *    for the Sync view, and writes one line to the activity log when a product sells below cost or has a sold-out
+ *  - DailyCronJob: compares each product made on the admin page with today's Clouduxe cost and stock, keeps each
+ *    server's result for that server's Sync view, and writes one line to the activity log when a product sells below cost or has a sold-out
  *    plan. It never changes a price, a product or an option.
  */
 
@@ -27,28 +27,30 @@ add_hook('DailyCronJob', 1, static function (array $vars): void {
     }
     try {
         $store = new WhmcsCatalogStore();
-        $servers = [];
-        foreach ($store->mappings() as $row) {
-            $servers[(int) $row['serverId']] = true;
-        }
-        $totals = ['at' => time(), 'products' => 0, 'below' => 0, 'soldOut' => 0, 'gone' => 0, 'failed' => 0];
-        foreach (array_keys($servers) as $serverId) {
+        $totals = ['products' => 0, 'below' => 0, 'soldOut' => 0, 'gone' => 0, 'failed' => 0];
+        foreach ($store->servers() as $s) {
+            $serverId = $s['id'];
+            if ($store->mappings($serverId) === []) {
+                continue;
+            }
+            // Each server's counts are kept on their own, for that server's Sync view.
+            $counts = ['at' => time(), 'products' => 0, 'below' => 0, 'soldOut' => 0, 'gone' => 0, 'failed' => 0];
             try {
                 $server = WhmcsStorage::serverParams($serverId);
                 if ($server === null) {
-                    $totals['failed']++;
-                    continue;
-                }
-                $reader = new CatalogReader(SdkGateway::connect($server['serverpassword']), $store, $serverId);
-                $summary = Sync::summary((new Sync($store))->report($reader->catalog(true), $serverId));
-                foreach (['products', 'below', 'soldOut', 'gone'] as $k) {
-                    $totals[$k] += $summary[$k];
+                    $counts['failed'] = 1;
+                } else {
+                    $reader = new CatalogReader(SdkGateway::connect($server['serverpassword']), $store, $serverId);
+                    $counts = ['at' => time(), 'failed' => 0] + Sync::summary((new Sync($store))->report($reader->catalog(true), $serverId));
                 }
             } catch (\Throwable $e) {
-                $totals['failed']++;
+                $counts['failed'] = 1;
+            }
+            $store->cachePut(Sync::reportKey($serverId), (string) json_encode($counts), 8 * 86400);
+            foreach (['products', 'below', 'soldOut', 'gone', 'failed'] as $k) {
+                $totals[$k] += $counts[$k];
             }
         }
-        $store->cachePut('sync_report', (string) json_encode($totals), 8 * 86400);
         if (($totals['below'] > 0 || $totals['soldOut'] > 0 || $totals['gone'] > 0 || $totals['failed'] > 0) && function_exists('logActivity')) {
             \logActivity('Clouduxe: daily check of ' . $totals['products'] . ' product(s): ' . $totals['below'] . ' below cost, ' . $totals['soldOut'] . ' with sold-out plans, '
                 . $totals['gone'] . ' with a plan no longer listed' . ($totals['failed'] > 0 ? ', ' . $totals['failed'] . ' server(s) could not be read' : '')

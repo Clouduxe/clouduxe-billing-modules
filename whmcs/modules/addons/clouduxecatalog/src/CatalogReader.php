@@ -36,7 +36,7 @@ final class CatalogReader
     /** Every plan this account can order. $fresh skips the cache (used right before anything is created). */
     public function catalog(bool $fresh = false): Catalog
     {
-        $key = 'plans:' . $this->serverId;
+        $key = $this->cacheKey('plans');
         if (!$fresh) {
             $cached = $this->store->cacheGet($key);
             $data = is_string($cached) ? json_decode($cached, true) : null;
@@ -52,7 +52,7 @@ final class CatalogReader
     /** When the cached catalog was read, as a Unix time, or null with nothing cached. */
     public function cachedAt(): ?int
     {
-        $cached = $this->store->cacheGet('plans:' . $this->serverId);
+        $cached = $this->store->cacheGet($this->cacheKey('plans'));
         $data = is_string($cached) ? json_decode($cached, true) : null;
         return is_array($data) && is_int($data['at'] ?? null) ? $data['at'] : null;
     }
@@ -65,7 +65,7 @@ final class CatalogReader
      */
     public function planForm(string $planId, bool $fresh = false): array
     {
-        $key = 'plan:' . $this->serverId . ':' . $planId;
+        $key = $this->cacheKey('plan:' . $planId);
         if (!$fresh) {
             $cached = $this->store->cacheGet($key);
             $data = is_string($cached) ? json_decode($cached, true) : null;
@@ -78,7 +78,8 @@ final class CatalogReader
         $images = [];
         foreach ((is_array($form['images'] ?? null) ? $form['images'] : []) as $img) {
             if (is_array($img) && is_string($img['id'] ?? null) && preg_match(Catalog::ID_PATTERN, $img['id']) === 1) {
-                $images[$img['id']] = is_string($img['name'] ?? null) && $img['name'] !== '' ? $img['name'] : $img['id'];
+                $name = Catalog::plainText($img['name'] ?? null);
+                $images[$img['id']] = $name !== '' ? $name : $img['id'];
             }
         }
         $profiles = [];
@@ -92,11 +93,21 @@ final class CatalogReader
         return $out;
     }
 
+    /** Forgets everything cached for this server, and nothing of another (server 1's prefix "api:1:" never matches "api:10:"). */
     public function forget(): void
     {
-        $this->store->cacheForget('plans:' . $this->serverId);
-        $this->store->cacheForget('plan:' . $this->serverId . ':');
-        $this->store->cacheForget('conn:' . $this->serverId);
+        $this->store->cacheForget(self::cachePrefix($this->serverId));
+    }
+
+    /** The start of every cache name of one server's API answers. */
+    public static function cachePrefix(int $serverId): string
+    {
+        return 'api:' . $serverId . ':';
+    }
+
+    private function cacheKey(string $what): string
+    {
+        return self::cachePrefix($this->serverId) . $what;
     }
 
     /**
@@ -109,7 +120,7 @@ final class CatalogReader
      */
     public function connection(bool $fresh = false): array
     {
-        $key = 'conn:' . $this->serverId;
+        $key = $this->cacheKey('conn');
         if (!$fresh) {
             $cached = $this->store->cacheGet($key);
             $data = is_string($cached) ? json_decode($cached, true) : null;

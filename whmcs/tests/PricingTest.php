@@ -82,6 +82,9 @@ final class PricingTest extends TestCase
         $this->assertSame(1299, PriceRule::round(1299, PriceRule::ROUND_99, 'JPY'), 'no minor unit: left as it is');
         $r = new PriceRule(PriceRule::MARKUP, 1000, 0, PriceRule::ROUND_99);
         $this->assertSame(110099, $r->apply(100000, 1, 'INR'), '1100.00 goes up to 1100.99, never down to 1099.99');
+        $this->assertStringContainsString('rounded up to .99', $r->describe('INR'));
+        $this->assertStringNotContainsString('.99', $r->describe('JPY'), 'a currency with no decimals has no .99 to round to');
+        $this->assertSame('10.00% markup on cost', (new PriceRule(PriceRule::MARKUP, 1000, 0, PriceRule::ROUND_WHOLE))->describe('JPY'));
     }
 
     public function testRuleFromFormInputIsStrict(): void

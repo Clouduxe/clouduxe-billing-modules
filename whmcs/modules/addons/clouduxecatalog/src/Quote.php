@@ -55,7 +55,8 @@ final class Quote
         foreach (array_unique($cycles) as $months) {
             $missing = [];
             foreach ($costs as $planId => $byMonths) {
-                if (($byMonths[$months] ?? null) === null) {
+                // A cost of zero is not a price Clouduxe sells at: it is treated as no price, never as free.
+                if (!self::sellable($byMonths[$months] ?? null)) {
                     $missing[] = $regionLabels[$planId] ?? $planId;
                 }
             }
@@ -78,7 +79,8 @@ final class Quote
                     $sell[$planId] = $price;
                 }
             }
-            if (max($sell) <= 0) {
+            // Every region's own price must be above zero, not just the dearest one.
+            if (min($sell) <= 0) {
                 $q->problems[] = $label . ': the price for ' . strtolower(self::cycleName($months)) . ' is zero. A server is never given away: type a price above zero.';
                 continue;
             }
@@ -122,6 +124,12 @@ final class Quote
     public function cycles(): array
     {
         return array_keys($this->base);
+    }
+
+    /** Whether Clouduxe sells at this cost: a price above zero. */
+    public static function sellable(mixed $cost): bool
+    {
+        return is_int($cost) && $cost > 0;
     }
 
     public static function cycleName(int $months): string

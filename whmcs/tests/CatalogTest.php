@@ -130,4 +130,31 @@ final class CatalogTest extends TestCase
         $reader->connection();
         $this->assertCount(2, $api->callsTo('currentToken'));
     }
+
+    public function testForgettingOneServerKeepsAnotherServersCache(): void
+    {
+        $store = new MemoryCatalogStore();
+        $api = new FakeGateway(['listPlans' => CatalogFixtures::plans()]);
+        $one = new CatalogReader($api, $store, 1);
+        $ten = new CatalogReader($api, $store, 10);
+        $one->catalog();
+        $ten->catalog();
+        $store->cachePut('sync:1', '{}', 600);
+        $one->forget();
+        $this->assertNull($one->cachedAt(), 'server 1 is read again');
+        $this->assertNotNull($ten->cachedAt(), 'server 10 is not server 1');
+        $this->assertNotNull($store->cacheGet('sync:1'), 'the daily check\'s counts are not API answers');
+    }
+
+    public function testTextFromClouduxeIsPlainText(): void
+    {
+        $detail = CatalogFixtures::planDetail('vps-nvme-4-mumbai');
+        $detail['orderForm']['images'] = [['object' => 'image', 'id' => 'ubuntu-24.04', 'name' => '<script>x</script>Ubuntu <b>24.04</b>', 'family' => 'linux']];
+        $form = (new CatalogReader(new FakeGateway(['getPlan' => $detail]), new MemoryCatalogStore(), 1))->planForm('vps-nvme-4-mumbai');
+        $this->assertSame(['ubuntu-24.04' => 'xUbuntu 24.04'], $form['images']);
+        $plan = (new Catalog([array_replace(CatalogFixtures::plan('vps-a-mumbai', 'vps', '<i>VPS</i>  A', 'mumbai', [1 => 100]), ['description' => "<p>2 vCPU</p>\n<p>4 GB</p>"])]))->plan('vps-a-mumbai');
+        $this->assertSame('VPS A', $plan['name']);
+        $this->assertSame('2 vCPU 4 GB', $plan['description']);
+        $this->assertNull((new Catalog([CatalogFixtures::plan('vps-z-mumbai', 'vps', 'Z', 'mumbai', [1 => 0, 12 => 900])]))->plan('vps-z-mumbai')['cycles'][1], 'a zero cost is no price');
+    }
 }

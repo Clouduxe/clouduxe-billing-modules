@@ -20,30 +20,44 @@ interface Store
 
     public function cachePut(string $name, string $value, int $ttlSeconds): void;
 
-    /** Forgets every cached value whose name starts with $prefix. */
+    /** Forgets every cached value whose name starts with $prefix (callers end it with ":", so "a:1:" never matches "a:10:"). */
     public function cacheForget(string $prefix): void;
 
     /**
-     * The mapping row for a size, or null. Row: sizeKey, productId (0 while claimed), serverId, type, planIds (region =>
-     * plan id), currency (Clouduxe), currencyId (WHMCS), cost (plan id => months => minor units), rule, claimedAt,
-     * complete (true once the product's prices and options are all written).
+     * The mapping row for a size of one WHMCS server, or null. Rows are keyed by (server, size): two Clouduxe servers
+     * selling the same size each get a product of their own. Row: sizeKey, productId (0 while claimed), serverId,
+     * type, planIds (region => plan id), currency (Clouduxe), currencyId (WHMCS), cost (plan id => months => minor
+     * units), rule, claimedAt (the time a request took the row to work on it, 0 when free), complete (true once the
+     * product's prices and options are all written and it is shown).
      */
-    public function mapping(string $sizeKey): ?array;
+    public function mapping(int $serverId, string $sizeKey): ?array;
 
-    /** @return list<array> every mapping row with a product */
-    public function mappings(): array;
+    /** @return list<array> every mapping row of this server with a product */
+    public function mappings(int $serverId): array;
 
     /**
-     * Claims a size before its product is made: inserts its row with productId 0. False when a row for the size exists
-     * already (the table's unique key on the size decides, so two requests never both win).
+     * Claims a size before its product is made: inserts its row with productId 0 and claimedAt $now. False when a row
+     * for the server and size exists already (the table's unique key decides, so two requests never both win).
      */
-    public function claim(string $sizeKey, int $serverId, string $type, int $now): bool;
+    public function claim(int $serverId, string $sizeKey, string $type, int $now): bool;
 
-    /** Writes the row's other fields (productId, planIds, cost, rule, ...) for a claimed or existing size. */
-    public function saveMapping(string $sizeKey, array $fields): void;
+    /** Writes the row's other fields (productId, planIds, cost, rule, complete, ...) for a claimed or existing size. */
+    public function saveMapping(int $serverId, string $sizeKey, array $fields): void;
 
-    /** Removes a size's row: a claim whose product was never made, or a mapping whose product is gone. */
-    public function releaseMapping(string $sizeKey): void;
+    /**
+     * Takes the row to work on it: sets claimedAt to $now only where it still equals $seen, the value the caller read.
+     * True for the one request that changed the row; false when another got there first.
+     */
+    public function lock(int $serverId, string $sizeKey, int $seen, int $now): bool;
+
+    /** Frees the row taken with lock() or claim() at $now (claimedAt back to 0), unless another request took it since. */
+    public function unlock(int $serverId, string $sizeKey, int $now): void;
+
+    /** Deletes a claim whose product was never made: only where productId is 0 and claimedAt equals $claimedAt. */
+    public function releaseClaim(int $serverId, string $sizeKey, int $claimedAt): bool;
+
+    /** Deletes the row of a product deleted in WHMCS: only where productId still equals $productId. */
+    public function releaseMapping(int $serverId, string $sizeKey, int $productId): bool;
 
     // ---------------------------------------------------------------------------------------------------------------
     // WHMCS lookups
@@ -73,17 +87,35 @@ interface Store
 
     /**
      * Creates a product with this module's settings, so it behaves like one set up by hand. $p: name, description,
-     * groupId, type (server or other), serverGroupId, settings (configoption number => value). The product starts
-     * hidden from the order form; Builder shows it once its prices and options are all written.
+     * groupId, type (server or other), serverGroupId, settings (configoption number => value).
      *
+     * The product cannot be ordered from the moment it exists: hidden, retired, stock control on with none in stock,
+     * and every cycle in every currency off (-1.00). $created gets the new id as soon as WHMCS answers it, before any
+     * other write, so the caller can record it; the settings and the order block are written even when $created
+     * throws.
+     *
+     * @param \Closure(int): void $created
      * @throws PricingError with WHMCS's reason when it refuses
      */
-    public function addProduct(array $p): int;
+    public function addProduct(array $p, \Closure $created): int;
+
+    /**
+     * A product this module began to make for one of $planIds but never recorded: module clouduxe, its Plan setting one
+     * of $planIds, in one of $serverGroupIds, still blocked from orders as addProduct left it, and in no mapping row.
+     * The newest such product, or null.
+     *
+     * @param list<string> $planIds
+     * @param list<int>    $serverGroupIds
+     */
+    public function orphanProduct(array $planIds, array $serverGroupIds): ?int;
+
+    /** Lifts addProduct's order block: shown, not retired, no stock control. */
+    public function openProduct(int $productId): void;
 
     /** @param array<int, ?string> $prices months => price, null for a cycle that is off */
     public function setProductPricing(int $productId, int $currencyId, array $prices): void;
 
-    /** @return array<int, ?string> months => price, null for a cycle that is off; empty with no pricing row */
+    /** @return array<int, ?string> months => price for every cycle, null for a cycle that is off; empty with no pricing row */
     public function productPricing(int $productId, int $currencyId): array;
 
     public function setProductHidden(int $productId, bool $hidden): void;
@@ -116,6 +148,6 @@ interface Store
     /** @param array<int, string> $prices months => price */
     public function setSubOptionPricing(int $subId, int $currencyId, array $prices): void;
 
-    /** @return array<int, ?string> months => price */
+    /** @return array<int, ?string> months => price for every cycle; empty with no pricing row */
     public function subOptionPricing(int $subId, int $currencyId): array;
 }

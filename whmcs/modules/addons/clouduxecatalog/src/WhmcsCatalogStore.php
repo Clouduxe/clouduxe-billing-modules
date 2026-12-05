@@ -13,8 +13,8 @@ use WHMCS\Database\Capsule;
  * write.
  *
  * The module's own tables:
- *  - mod_clouduxe_catalog: one row per size made into a product (unique on size_key), with its plan ids, the cost when
- *    it was made and the pricing rule;
+ *  - mod_clouduxe_catalog: one row per WHMCS server and size made into a product (unique on server_id and size_key),
+ *    with its plan ids, the cost when it was made and the pricing rule;
  *  - mod_clouduxe_cache: short-lived copies of what the Clouduxe API answered.
  * Both are kept when the addon is deactivated, so turning it off and on again never loses which products it made.
  */
@@ -26,10 +26,10 @@ final class WhmcsCatalogStore implements Store
     /** WHMCS's pricing columns for each Clouduxe cycle. */
     public const CYCLE_COLUMNS = [1 => 'monthly', 3 => 'quarterly', 6 => 'semiannually', 12 => 'annually', 24 => 'biennially', 36 => 'triennially'];
 
-    private const SETUP_COLUMNS = ['msetupfee', 'qsetupfee', 'ssetupfee', 'asetupfee', 'bsetupfee', 'tsetupfee'];
+    public const SETUP_COLUMNS = ['msetupfee', 'qsetupfee', 'ssetupfee', 'asetupfee', 'bsetupfee', 'tsetupfee'];
 
     /** WHMCS's value for a cycle that is not offered. */
-    private const OFF = '-1.00';
+    public const OFF = '-1.00';
 
     private static bool $ready = false;
 
@@ -45,9 +45,9 @@ final class WhmcsCatalogStore implements Store
         if (!$schema->hasTable(self::CATALOG)) {
             $schema->create(self::CATALOG, static function ($table): void {
                 $table->increments('id');
-                $table->string('size_key', 100)->unique();
-                $table->unsignedInteger('product_id')->default(0);
                 $table->unsignedInteger('server_id')->default(0);
+                $table->string('size_key', 100);
+                $table->unsignedInteger('product_id')->default(0);
                 $table->string('type', 20)->default('');
                 $table->text('plan_ids');
                 $table->string('currency', 3)->default('');
@@ -57,6 +57,7 @@ final class WhmcsCatalogStore implements Store
                 $table->boolean('complete')->default(false);
                 $table->unsignedInteger('claimed_at')->default(0);
                 $table->unsignedInteger('updated_at')->default(0);
+                $table->unique(['server_id', 'size_key']);
             });
         }
         if (!$schema->hasTable(self::CACHE)) {
@@ -67,6 +68,12 @@ final class WhmcsCatalogStore implements Store
             });
         }
         self::$ready = true;
+    }
+
+    /** For tests that swap the database between cases. */
+    public static function forgetTables(): void
+    {
+        self::$ready = false;
     }
 
     // ---------------------------------------------------------------------------------------------------------------
@@ -91,50 +98,53 @@ final class WhmcsCatalogStore implements Store
         Capsule::table(self::CACHE)->where('name', 'like', addcslashes($prefix, '%_\\') . '%')->delete();
     }
 
-    public function mapping(string $sizeKey): ?array
+    public function mapping(int $serverId, string $sizeKey): ?array
     {
         self::ensureTables();
-        $row = Capsule::table(self::CATALOG)->where('size_key', $sizeKey)->first();
+        $row = $this->row($serverId, $sizeKey)->first();
         return $row === null ? null : self::decodeRow($row);
     }
 
-    public function mappings(): array
+    public function mappings(int $serverId): array
     {
         self::ensureTables();
         $out = [];
-        foreach (Capsule::table(self::CATALOG)->where('product_id', '>', 0)->orderBy('id')->get() as $row) {
+        foreach (Capsule::table(self::CATALOG)->where('server_id', $serverId)->where('product_id', '>', 0)->orderBy('id')->get() as $row) {
             $out[] = self::decodeRow($row);
         }
         return $out;
     }
 
-    public function claim(string $sizeKey, int $serverId, string $type, int $now): bool
+    public function claim(int $serverId, string $sizeKey, string $type, int $now): bool
     {
         self::ensureTables();
         try {
             Capsule::table(self::CATALOG)->insert([
-                'size_key' => $sizeKey, 'product_id' => 0, 'server_id' => $serverId, 'type' => $type,
-                'plan_ids' => '{}', 'cost' => '{}', 'rule' => '{}', 'claimed_at' => $now, 'updated_at' => $now,
+                'server_id' => $serverId, 'size_key' => $sizeKey, 'product_id' => 0, 'type' => $type,
+                'plan_ids' => '{}', 'cost' => '{}', 'rule' => '{}', 'complete' => 0, 'claimed_at' => $now, 'updated_at' => $now,
             ]);
             return true;
         } catch (\Throwable $e) {
-            // The unique key on size_key refused it: another row (or request) holds this size.
-            if (Capsule::table(self::CATALOG)->where('size_key', $sizeKey)->exists()) {
+            // The unique key on (server_id, size_key) refused it: another row (or request) holds this size.
+            if ($this->row($serverId, $sizeKey)->exists()) {
                 return false;
             }
             throw $e;
         }
     }
 
-    public function saveMapping(string $sizeKey, array $fields): void
+    public function saveMapping(int $serverId, string $sizeKey, array $fields): void
     {
         self::ensureTables();
-        $map = ['productId' => 'product_id', 'serverId' => 'server_id', 'type' => 'type', 'currency' => 'currency', 'currencyId' => 'currency_id', 'complete' => 'complete', 'updatedAt' => 'updated_at'];
+        $map = ['productId' => 'product_id', 'type' => 'type', 'currency' => 'currency', 'currencyId' => 'currency_id', 'updatedAt' => 'updated_at'];
         $values = [];
         foreach ($map as $field => $column) {
             if (array_key_exists($field, $fields)) {
                 $values[$column] = $fields[$field];
             }
+        }
+        if (array_key_exists('complete', $fields)) {
+            $values['complete'] = $fields['complete'] ? 1 : 0;
         }
         foreach (['planIds' => 'plan_ids', 'cost' => 'cost', 'rule' => 'rule'] as $field => $column) {
             if (array_key_exists($field, $fields)) {
@@ -142,14 +152,32 @@ final class WhmcsCatalogStore implements Store
             }
         }
         if ($values !== []) {
-            Capsule::table(self::CATALOG)->where('size_key', $sizeKey)->update($values);
+            $this->row($serverId, $sizeKey)->update($values);
         }
     }
 
-    public function releaseMapping(string $sizeKey): void
+    public function lock(int $serverId, string $sizeKey, int $seen, int $now): bool
     {
         self::ensureTables();
-        Capsule::table(self::CATALOG)->where('size_key', $sizeKey)->delete();
+        return (int) $this->row($serverId, $sizeKey)->where('claimed_at', $seen)->update(['claimed_at' => $now]) === 1;
+    }
+
+    public function unlock(int $serverId, string $sizeKey, int $now): void
+    {
+        self::ensureTables();
+        $this->row($serverId, $sizeKey)->where('claimed_at', $now)->update(['claimed_at' => 0]);
+    }
+
+    public function releaseClaim(int $serverId, string $sizeKey, int $claimedAt): bool
+    {
+        self::ensureTables();
+        return (int) $this->row($serverId, $sizeKey)->where('product_id', 0)->where('claimed_at', $claimedAt)->delete() === 1;
+    }
+
+    public function releaseMapping(int $serverId, string $sizeKey, int $productId): bool
+    {
+        self::ensureTables();
+        return (int) $this->row($serverId, $sizeKey)->where('product_id', $productId)->delete() === 1;
     }
 
     // ---------------------------------------------------------------------------------------------------------------
@@ -233,14 +261,23 @@ final class WhmcsCatalogStore implements Store
         return $r === null ? null : ['name' => (string) $r->name, 'hidden' => (int) $r->hidden === 1];
     }
 
-    public function addProduct(array $p): int
+    public function addProduct(array $p, \Closure $created): int
     {
         if (!function_exists('localAPI')) {
             throw new PricingError('WHMCS\'s local API is not available here, so no product can be made.');
         }
-        // AddProduct (developers.whmcs.com/api-reference/addproduct/). The module settings and pricing are then
-        // written directly as well, so the product is set up the same whichever fields this WHMCS version's
-        // AddProduct takes.
+        $currencies = array_column($this->currencies(), 'id');
+        $settings = [];
+        for ($i = 1; $i <= 8; $i++) {
+            $settings['configoption' . $i] = (string) ($p['settings'][$i] ?? '');
+        }
+        // AddProduct (developers.whmcs.com/api-reference/addproduct/). The product is asked for already blocked from
+        // orders: hidden, stock control with none in stock, every cycle off. The same is then written directly as
+        // well, so it holds whichever fields this WHMCS version's AddProduct takes.
+        $pricing = [];
+        foreach ($currencies as $id) {
+            $pricing[$id] = array_fill_keys(array_values(self::CYCLE_COLUMNS), self::OFF);
+        }
         $answer = \localAPI('AddProduct', [
             'type' => $p['type'],
             'gid' => $p['groupId'],
@@ -251,19 +288,52 @@ final class WhmcsCatalogStore implements Store
             'module' => 'clouduxe',
             'servergroupid' => $p['serverGroupId'],
             'hidden' => true,
-        ]);
+            'stockcontrol' => true,
+            'qty' => 0,
+            'pricing' => $pricing,
+        ] + $settings);
         if (!is_array($answer) || ($answer['result'] ?? null) !== 'success' || (int) ($answer['pid'] ?? 0) <= 0) {
             $why = is_array($answer) && is_string($answer['message'] ?? null) ? $answer['message'] : 'no reason given';
             throw new PricingError('WHMCS did not create the product (' . substr($why, 0, 200) . ')');
         }
         $pid = (int) $answer['pid'];
-        // Hidden until Builder has written its prices and options, so a half-made product is never on the order form.
-        $values = ['servertype' => 'clouduxe', 'servergroup' => $p['serverGroupId'], 'autosetup' => 'payment', 'paytype' => 'recurring', 'hidden' => 1];
-        for ($i = 1; $i <= 8; $i++) {
-            $values['configoption' . $i] = (string) ($p['settings'][$i] ?? '');
+        try {
+            $created($pid);
+        } finally {
+            $this->updateKnown('tblproducts', $pid, [
+                'servertype' => 'clouduxe', 'servergroup' => $p['serverGroupId'], 'autosetup' => 'payment', 'paytype' => 'recurring',
+                'hidden' => 1, 'retired' => 1, 'stockcontrol' => 1, 'qty' => 0,
+            ] + $settings);
+            foreach ($currencies as $id) {
+                $this->writePricing('product', $pid, $id, [], self::OFF);
+            }
         }
-        Capsule::table('tblproducts')->where('id', $pid)->update($values);
         return $pid;
+    }
+
+    public function orphanProduct(array $planIds, array $serverGroupIds): ?int
+    {
+        if ($planIds === [] || $serverGroupIds === []) {
+            return null;
+        }
+        self::ensureTables();
+        $recorded = Capsule::table(self::CATALOG)->where('product_id', '>', 0)->pluck('product_id')->all();
+        $id = Capsule::table('tblproducts')
+            ->where('servertype', 'clouduxe')
+            ->whereIn('configoption1', array_values($planIds))
+            ->whereIn('servergroup', array_values($serverGroupIds))
+            ->where('hidden', 1)
+            ->where('stockcontrol', 1)
+            ->where('qty', 0)
+            ->whereNotIn('id', array_map('intval', $recorded))
+            ->orderBy('id', 'desc')
+            ->value('id');
+        return is_numeric($id) && (int) $id > 0 ? (int) $id : null;
+    }
+
+    public function openProduct(int $productId): void
+    {
+        $this->updateKnown('tblproducts', $productId, ['hidden' => 0, 'retired' => 0, 'stockcontrol' => 0]);
     }
 
     public function setProductPricing(int $productId, int $currencyId, array $prices): void
@@ -357,18 +427,38 @@ final class WhmcsCatalogStore implements Store
 
     // ---------------------------------------------------------------------------------------------------------------
 
-    /** @param array<int, ?string> $prices */
-    private function writePricing(string $type, int $relId, int $currencyId, array $prices, string $offValue): void
+    /**
+     * The tblpricing columns to write: every cycle (a valid price, or $offValue), and the setup fees only for a new row
+     * (0.00). An existing row keeps the setup fees the host set.
+     *
+     * @param array<int, ?string> $prices
+     * @return array<string, string>
+     */
+    public static function pricingColumns(array $prices, string $offValue, bool $newRow): array
     {
         $values = [];
-        foreach (self::SETUP_COLUMNS as $c) {
-            $values[$c] = '0.00';
+        if ($newRow) {
+            foreach (self::SETUP_COLUMNS as $c) {
+                $values[$c] = '0.00';
+            }
         }
         foreach (self::CYCLE_COLUMNS as $months => $column) {
             $v = $prices[$months] ?? null;
             $values[$column] = is_string($v) && preg_match('/\A\d{1,12}(\.\d{1,2})?\z/', $v) === 1 ? $v : $offValue;
         }
-        Capsule::table('tblpricing')->updateOrInsert(['type' => $type, 'currency' => $currencyId, 'relid' => $relId], $values);
+        return $values;
+    }
+
+    /** @param array<int, ?string> $prices */
+    private function writePricing(string $type, int $relId, int $currencyId, array $prices, string $offValue): void
+    {
+        $where = ['type' => $type, 'currency' => $currencyId, 'relid' => $relId];
+        $q = Capsule::table('tblpricing')->where('type', $type)->where('currency', $currencyId)->where('relid', $relId);
+        if ($q->exists()) {
+            Capsule::table('tblpricing')->where('type', $type)->where('currency', $currencyId)->where('relid', $relId)->update(self::pricingColumns($prices, $offValue, false));
+            return;
+        }
+        Capsule::table('tblpricing')->insert($where + self::pricingColumns($prices, $offValue, true));
     }
 
     /** @return array<int, ?string> */
@@ -386,11 +476,25 @@ final class WhmcsCatalogStore implements Store
         return $out;
     }
 
+    private function row(int $serverId, string $sizeKey): object
+    {
+        return Capsule::table(self::CATALOG)->where('server_id', $serverId)->where('size_key', $sizeKey);
+    }
+
     /** Inserts only the columns this WHMCS version's table has, and answers the new row's id. */
     private function insertKnown(string $table, array $values): int
     {
         $known = array_intersect_key($values, array_flip($this->columnsOf($table)));
         return (int) Capsule::table($table)->insertGetId($known);
+    }
+
+    /** Updates only the columns this WHMCS version's table has (retired and stock control are not in every version). */
+    private function updateKnown(string $table, int $id, array $values): void
+    {
+        $known = array_intersect_key($values, array_flip($this->columnsOf($table)));
+        if ($known !== []) {
+            Capsule::table($table)->where('id', $id)->update($known);
+        }
     }
 
     /** @return list<string> */

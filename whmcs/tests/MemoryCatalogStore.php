@@ -7,24 +7,33 @@ namespace Clouduxe\BillingModules\Whmcs\Tests;
 use Clouduxe\BillingModules\WhmcsCatalog\Store;
 
 /**
- * A Store in memory, shaped like WHMCS's tables. Like the real mod_clouduxe_catalog, it refuses a second row for the
- * same size key, so the idempotency tests mean something.
+ * A Store in memory that behaves like WHMCS's tables:
+ *  - mod_clouduxe_catalog refuses a second row for the same server and size, and its conditional writes (lock,
+ *    releaseClaim, releaseMapping) change a row only when it still holds the value the caller read;
+ *  - tblpricing keeps every cycle, with -1.00 for a product cycle that is off and setup fees that a later price write
+ *    keeps; reading it answers every cycle;
+ *  - a new product is blocked from orders (hidden, retired, none in stock, every cycle off in every currency).
+ *
+ * Any call can be made to fail: $failAt maps a method name to the call number (1 for the first call) that throws.
+ *
+ * Two WHMCS servers (1 and 2, each with a server group) and two currencies (INR, the default, and USD) are set up.
  */
 final class MemoryCatalogStore implements Store
 {
     public array $cache = [];
+    /** @var array<string, array> "server:size" => row */
     public array $catalog = [];
-    public array $servers = [['id' => 1, 'name' => 'Clouduxe']];
+    public array $servers = [['id' => 1, 'name' => 'Clouduxe'], ['id' => 2, 'name' => 'Second account']];
     /** @var array<int, list<array{id: int, name: string}>> */
-    public array $serverGroupsByServer = [1 => [['id' => 4, 'name' => 'Clouduxe servers']]];
+    public array $serverGroupsByServer = [1 => [['id' => 4, 'name' => 'Clouduxe servers']], 2 => [['id' => 5, 'name' => 'Second account servers']]];
     public array $productGroups = [['id' => 2, 'name' => 'Cloud servers']];
     public array $currencies = [
         ['id' => 1, 'code' => 'INR', 'rate' => '1.00000', 'default' => true],
         ['id' => 2, 'code' => 'USD', 'rate' => '0.01200', 'default' => false],
     ];
-    /** @var array<int, array{name: string, hidden: bool, type: string, groupId: int, serverGroupId: int, settings: array, description: string}> */
+    /** @var array<int, array{name: string, hidden: bool, retired: bool, stockcontrol: bool, qty: int, type: string, groupId: int, serverGroupId: int, settings: array, description: string, module: string}> */
     public array $products = [];
-    /** @var array<string, array<int, ?string>> "type:relid:currency" => months => price */
+    /** @var array<string, array{setup: array<int, string>, cycles: array<int, string>}> "type:relid:currency" => the tblpricing row */
     public array $pricing = [];
     public array $configGroups = [];
     public array $configLinks = [];
@@ -33,83 +42,148 @@ final class MemoryCatalogStore implements Store
     public array $customFields = [];
     public int $nextId = 100;
     public int $now = 1_800_000_000;
-    /** @var string|null the method that throws once, for failure tests */
-    public ?string $failOn = null;
+    /** @var array<string, int> method => the call number that throws */
+    public array $failAt = [];
+    /** @var array<string, int> method => calls so far */
+    public array $calls = [];
 
-    private function fail(string $method): void
+    private const CYCLES = [1, 3, 6, 12, 24, 36];
+
+    /** @var list<string> every write, in order, as "method:first argument" */
+    public array $writes = [];
+
+    private function hit(string $method, mixed $first = null): void
     {
-        if ($this->failOn === $method) {
-            $this->failOn = null;
+        $this->calls[$method] = ($this->calls[$method] ?? 0) + 1;
+        if (preg_match('/\A(set|create|add|open|save|ensure|claim|lock|unlock|release)/', $method) === 1) {
+            $this->writes[] = $method . ($first === null ? '' : ':' . (is_scalar($first) ? (string) $first : json_encode($first)));
+        }
+        if (($this->failAt[$method] ?? 0) === $this->calls[$method]) {
             throw new \RuntimeException('Simulated WHMCS failure in ' . $method);
         }
     }
 
+    private static function key(int $serverId, string $sizeKey): string
+    {
+        return $serverId . ':' . $sizeKey;
+    }
+
     public function cacheGet(string $name): ?string
     {
+        $this->hit(__FUNCTION__);
         $e = $this->cache[$name] ?? null;
         return $e !== null && $e['expires'] > $this->now ? $e['value'] : null;
     }
 
     public function cachePut(string $name, string $value, int $ttlSeconds): void
     {
+        $this->hit(__FUNCTION__);
         $this->cache[$name] = ['value' => $value, 'expires' => $this->now + $ttlSeconds];
     }
 
     public function cacheForget(string $prefix): void
     {
+        $this->hit(__FUNCTION__);
         foreach (array_keys($this->cache) as $k) {
-            if (str_starts_with($k, $prefix)) {
+            if (str_starts_with((string) $k, $prefix)) {
                 unset($this->cache[$k]);
             }
         }
     }
 
-    public function mapping(string $sizeKey): ?array
+    public function mapping(int $serverId, string $sizeKey): ?array
     {
-        return $this->catalog[$sizeKey] ?? null;
+        $this->hit(__FUNCTION__);
+        return $this->catalog[self::key($serverId, $sizeKey)] ?? null;
     }
 
-    public function mappings(): array
+    public function mappings(int $serverId): array
     {
-        return array_values(array_filter($this->catalog, static fn (array $r): bool => $r['productId'] > 0));
+        $this->hit(__FUNCTION__);
+        return array_values(array_filter($this->catalog, static fn (array $r): bool => $r['serverId'] === $serverId && $r['productId'] > 0));
     }
 
-    public function claim(string $sizeKey, int $serverId, string $type, int $now): bool
+    public function claim(int $serverId, string $sizeKey, string $type, int $now): bool
     {
-        if (isset($this->catalog[$sizeKey])) {
+        $this->hit(__FUNCTION__);
+        $k = self::key($serverId, $sizeKey);
+        if (isset($this->catalog[$k])) {
             return false;
         }
-        $this->catalog[$sizeKey] = ['sizeKey' => $sizeKey, 'productId' => 0, 'serverId' => $serverId, 'type' => $type, 'planIds' => [], 'currency' => '', 'currencyId' => 0, 'cost' => [], 'rule' => [], 'complete' => false, 'claimedAt' => $now, 'updatedAt' => $now];
+        $this->catalog[$k] = ['sizeKey' => $sizeKey, 'productId' => 0, 'serverId' => $serverId, 'type' => $type, 'planIds' => [], 'currency' => '', 'currencyId' => 0, 'cost' => [], 'rule' => [], 'complete' => false, 'claimedAt' => $now, 'updatedAt' => $now];
         return true;
     }
 
-    public function saveMapping(string $sizeKey, array $fields): void
+    public function saveMapping(int $serverId, string $sizeKey, array $fields): void
     {
-        if (!isset($this->catalog[$sizeKey])) {
+        $this->hit(__FUNCTION__);
+        $k = self::key($serverId, $sizeKey);
+        if (!isset($this->catalog[$k])) {
             return;
         }
         // Stored as JSON in WHMCS: round-trip so no object or int-key quirk survives that would not survive there.
         $fields = json_decode((string) json_encode($fields), true);
-        $this->catalog[$sizeKey] = array_replace($this->catalog[$sizeKey], $fields);
+        unset($fields['serverId'], $fields['sizeKey'], $fields['claimedAt']);
+        $this->catalog[$k] = array_replace($this->catalog[$k], $fields);
     }
 
-    public function releaseMapping(string $sizeKey): void
+    public function lock(int $serverId, string $sizeKey, int $seen, int $now): bool
     {
-        unset($this->catalog[$sizeKey]);
+        $this->hit(__FUNCTION__);
+        $k = self::key($serverId, $sizeKey);
+        if (!isset($this->catalog[$k]) || $this->catalog[$k]['claimedAt'] !== $seen) {
+            return false;
+        }
+        $this->catalog[$k]['claimedAt'] = $now;
+        return true;
+    }
+
+    public function unlock(int $serverId, string $sizeKey, int $now): void
+    {
+        $this->hit(__FUNCTION__);
+        $k = self::key($serverId, $sizeKey);
+        if (isset($this->catalog[$k]) && $this->catalog[$k]['claimedAt'] === $now) {
+            $this->catalog[$k]['claimedAt'] = 0;
+        }
+    }
+
+    public function releaseClaim(int $serverId, string $sizeKey, int $claimedAt): bool
+    {
+        $this->hit(__FUNCTION__);
+        $k = self::key($serverId, $sizeKey);
+        if (!isset($this->catalog[$k]) || $this->catalog[$k]['productId'] !== 0 || $this->catalog[$k]['claimedAt'] !== $claimedAt) {
+            return false;
+        }
+        unset($this->catalog[$k]);
+        return true;
+    }
+
+    public function releaseMapping(int $serverId, string $sizeKey, int $productId): bool
+    {
+        $this->hit(__FUNCTION__);
+        $k = self::key($serverId, $sizeKey);
+        if (!isset($this->catalog[$k]) || $this->catalog[$k]['productId'] !== $productId) {
+            return false;
+        }
+        unset($this->catalog[$k]);
+        return true;
     }
 
     public function servers(): array
     {
+        $this->hit(__FUNCTION__);
         return $this->servers;
     }
 
     public function serverGroups(int $serverId): array
     {
+        $this->hit(__FUNCTION__);
         return $this->serverGroupsByServer[$serverId] ?? [];
     }
 
     public function createServerGroup(int $serverId, string $name): int
     {
+        $this->hit(__FUNCTION__);
         $id = ++$this->nextId;
         $this->serverGroupsByServer[$serverId][] = ['id' => $id, 'name' => $name];
         return $id;
@@ -117,11 +191,13 @@ final class MemoryCatalogStore implements Store
 
     public function productGroups(): array
     {
+        $this->hit(__FUNCTION__);
         return $this->productGroups;
     }
 
     public function createProductGroup(string $name): int
     {
+        $this->hit(__FUNCTION__);
         $id = ++$this->nextId;
         $this->productGroups[] = ['id' => $id, 'name' => $name];
         return $id;
@@ -129,51 +205,99 @@ final class MemoryCatalogStore implements Store
 
     public function currencies(): array
     {
+        $this->hit(__FUNCTION__);
         return $this->currencies;
     }
 
     public function product(int $productId): ?array
     {
+        $this->hit(__FUNCTION__);
         $p = $this->products[$productId] ?? null;
         return $p === null ? null : ['name' => $p['name'], 'hidden' => $p['hidden']];
     }
 
-    public function addProduct(array $p): int
+    public function addProduct(array $p, \Closure $created): int
     {
-        $this->fail('addProduct');
+        $this->hit(__FUNCTION__);
         $id = ++$this->nextId;
-        $this->products[$id] = ['name' => $p['name'], 'hidden' => true, 'type' => $p['type'], 'groupId' => $p['groupId'], 'serverGroupId' => $p['serverGroupId'], 'settings' => $p['settings'], 'description' => $p['description'], 'module' => 'clouduxe'];
+        // As AddProduct is asked: hidden, stock control with none in stock, the Plan setting already there.
+        $this->products[$id] = ['name' => $p['name'], 'hidden' => true, 'retired' => false, 'stockcontrol' => true, 'qty' => 0, 'type' => $p['type'], 'groupId' => $p['groupId'], 'serverGroupId' => $p['serverGroupId'], 'settings' => $p['settings'], 'description' => $p['description'], 'module' => 'clouduxe'];
+        try {
+            $created($id);
+        } finally {
+            $this->products[$id]['retired'] = true;
+            foreach ($this->currencies as $c) {
+                $this->writePricing('product:' . $id . ':' . $c['id'], [], '-1.00');
+            }
+        }
         return $id;
+    }
+
+    public function orphanProduct(array $planIds, array $serverGroupIds): ?int
+    {
+        $this->hit(__FUNCTION__);
+        $recorded = array_column($this->catalog, 'productId');
+        $found = null;
+        foreach ($this->products as $id => $p) {
+            if ($p['module'] === 'clouduxe' && in_array($p['settings'][1] ?? '', $planIds, true) && in_array($p['serverGroupId'], $serverGroupIds, true)
+                && $p['hidden'] && $p['stockcontrol'] && $p['qty'] === 0 && !in_array($id, $recorded, true)) {
+                $found = max($found ?? 0, $id);
+            }
+        }
+        return $found;
+    }
+
+    public function openProduct(int $productId): void
+    {
+        $this->hit(__FUNCTION__);
+        $this->products[$productId]['hidden'] = false;
+        $this->products[$productId]['retired'] = false;
+        $this->products[$productId]['stockcontrol'] = false;
+    }
+
+    /** Whether a customer could order the product, as WHMCS's cart decides. */
+    public function orderable(int $productId, int $currencyId = 1): bool
+    {
+        $p = $this->products[$productId] ?? null;
+        if ($p === null || $p['retired'] || ($p['stockcontrol'] && $p['qty'] <= 0)) {
+            return false;
+        }
+        return array_filter($this->productPricing($productId, $currencyId), static fn (?string $v): bool => $v !== null) !== [];
     }
 
     public function setProductPricing(int $productId, int $currencyId, array $prices): void
     {
-        $this->fail('setProductPricing');
-        $this->pricing['product:' . $productId . ':' . $currencyId] = $prices;
+        $this->hit(__FUNCTION__);
+        $this->writePricing('product:' . $productId . ':' . $currencyId, $prices, '-1.00');
     }
 
     public function productPricing(int $productId, int $currencyId): array
     {
-        return $this->pricing['product:' . $productId . ':' . $currencyId] ?? [];
+        $this->hit(__FUNCTION__);
+        return $this->readPricing('product:' . $productId . ':' . $currencyId);
     }
 
     public function setProductHidden(int $productId, bool $hidden): void
     {
+        $this->hit(__FUNCTION__);
         $this->products[$productId]['hidden'] = $hidden;
     }
 
     public function ensureCustomField(int $productId, string $name, string $description): void
     {
+        $this->hit(__FUNCTION__);
         $this->customFields[$productId][$name] = $description;
     }
 
     public function configGroup(int $productId): ?int
     {
+        $this->hit(__FUNCTION__);
         return $this->configLinks[$productId] ?? null;
     }
 
     public function createConfigGroup(int $productId, string $name): int
     {
+        $this->hit(__FUNCTION__);
         $id = ++$this->nextId;
         $this->configGroups[$id] = $name;
         $this->configLinks[$productId] = $id;
@@ -182,6 +306,7 @@ final class MemoryCatalogStore implements Store
 
     public function option(int $groupId, string $name): ?int
     {
+        $this->hit(__FUNCTION__);
         foreach ($this->options as $id => $o) {
             if ($o['gid'] === $groupId && $o['name'] === $name) {
                 return $id;
@@ -192,6 +317,7 @@ final class MemoryCatalogStore implements Store
 
     public function createOption(int $groupId, string $name, int $order): int
     {
+        $this->hit(__FUNCTION__);
         $id = ++$this->nextId;
         $this->options[$id] = ['gid' => $groupId, 'name' => $name, 'order' => $order];
         return $id;
@@ -199,6 +325,7 @@ final class MemoryCatalogStore implements Store
 
     public function subOptions(int $optionId): array
     {
+        $this->hit(__FUNCTION__);
         $out = [];
         foreach ($this->subs as $id => $s) {
             if ($s['configid'] === $optionId) {
@@ -210,6 +337,7 @@ final class MemoryCatalogStore implements Store
 
     public function createSubOption(int $optionId, string $value, string $label, int $order): int
     {
+        $this->hit(__FUNCTION__);
         $id = ++$this->nextId;
         $this->subs[$id] = ['configid' => $optionId, 'value' => $value, 'label' => $label, 'order' => $order, 'hidden' => false];
         return $id;
@@ -217,34 +345,73 @@ final class MemoryCatalogStore implements Store
 
     public function setSubOptionHidden(int $subId, bool $hidden): void
     {
+        $this->hit(__FUNCTION__);
         $this->subs[$subId]['hidden'] = $hidden;
     }
 
     public function setSubOptionPricing(int $subId, int $currencyId, array $prices): void
     {
-        $this->pricing['configoptions:' . $subId . ':' . $currencyId] = $prices;
+        $this->hit(__FUNCTION__);
+        $this->writePricing('configoptions:' . $subId . ':' . $currencyId, $prices, '0.00');
     }
 
     public function subOptionPricing(int $subId, int $currencyId): array
     {
-        return $this->pricing['configoptions:' . $subId . ':' . $currencyId] ?? [];
+        $this->hit(__FUNCTION__);
+        return $this->readPricing('configoptions:' . $subId . ':' . $currencyId);
+    }
+
+    /** As WhmcsCatalogStore writes tblpricing: every cycle, a new row's setup fees 0.00, an existing row's kept. */
+    private function writePricing(string $key, array $prices, string $off): void
+    {
+        $row = $this->pricing[$key] ?? ['setup' => array_fill_keys(self::CYCLES, '0.00'), 'cycles' => []];
+        foreach (self::CYCLES as $m) {
+            $v = $prices[$m] ?? null;
+            $row['cycles'][$m] = is_string($v) && preg_match('/\A\d{1,12}(\.\d{1,2})?\z/', $v) === 1 ? $v : $off;
+        }
+        $this->pricing[$key] = $row;
+    }
+
+    /** @return array<int, ?string> */
+    private function readPricing(string $key): array
+    {
+        if (!isset($this->pricing[$key])) {
+            return [];
+        }
+        $out = [];
+        foreach (self::CYCLES as $m) {
+            $v = $this->pricing[$key]['cycles'][$m];
+            $out[$m] = str_starts_with($v, '-') ? null : $v;
+        }
+        return $out;
     }
 
     /** The "value|Label" entries of a product's option, as WHMCS would show them. @return list<string> */
     public function optionEntries(int $productId, string $optionName): array
     {
-        $gid = $this->configGroup($productId);
-        $oid = $gid === null ? null : $this->option($gid, $optionName);
-        return $oid === null ? [] : array_map(static fn (array $s): string => $s['value'] . '|' . $s['label'], $this->subOptions($oid));
+        $gid = $this->configLinks[$productId] ?? null;
+        $oid = null;
+        foreach ($this->options as $id => $o) {
+            if ($o['gid'] === $gid && $o['name'] === $optionName) {
+                $oid = $id;
+            }
+        }
+        $out = [];
+        foreach ($this->subs as $s) {
+            if ($oid !== null && $s['configid'] === $oid) {
+                $out[] = $s['value'] . '|' . $s['label'];
+            }
+        }
+        return $out;
     }
 
     public function subId(int $productId, string $value): ?int
     {
-        $gid = $this->configGroup($productId);
-        $oid = $gid === null ? null : $this->option($gid, 'Plan');
-        foreach ($oid === null ? [] : $this->subOptions($oid) as $s) {
-            if ($s['value'] === $value) {
-                return $s['id'];
+        $gid = $this->configLinks[$productId] ?? null;
+        foreach ($this->subs as $id => $s) {
+            $o = $this->options[$s['configid']] ?? null;
+            if ($o !== null && $o['gid'] === $gid && $o['name'] === 'Plan' && $s['value'] === $value) {
+                return $id;
             }
         }
         return null;

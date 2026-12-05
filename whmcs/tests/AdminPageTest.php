@@ -121,8 +121,10 @@ final class AdminPageTest extends TestCase
         $this->assertCount(1, $this->store->products);
         $this->assertNotEmpty($this->logged);
 
+        // The same confirm again (a second click): the product now exists, so the preview no longer holds.
         $again = $page->handle('POST', ['action' => 'create'], $post);
-        $this->assertStringContainsString('is already product #', $again);
+        $this->assertStringContainsString('nothing was created', $again);
+        $this->assertStringContainsString('Already product #', $again);
         $this->assertCount(1, $this->store->products, 'confirming twice never makes a second product');
     }
 
@@ -136,12 +138,13 @@ final class AdminPageTest extends TestCase
         $this->assertSame([], $this->store->products);
     }
 
-    public function testEverythingFromClouduxeIsEscaped(): void
+    public function testEverythingFromClouduxeIsPlainTextAndEscaped(): void
     {
-        $this->api->answers['listPlans'] = [CatalogFixtures::plan('vps-x-mumbai', 'vps', '<img src=x onerror=alert(1)>', 'mumbai', [1 => 100])];
+        $this->api->answers['listPlans'] = [CatalogFixtures::plan('vps-x-mumbai', 'vps', '<img src=x onerror=alert(1)>Fast & "cheap" <b>VPS</b>', 'mumbai', [1 => 100])];
         $html = $this->page()->handle('GET', [], []);
         $this->assertStringNotContainsString('<img src=x', $html);
-        $this->assertStringContainsString('&lt;img src=x onerror=alert(1)&gt;', $html);
+        $this->assertStringNotContainsString('<b>VPS', $html);
+        $this->assertStringContainsString('Fast &amp; &quot;cheap&quot; VPS', $html, 'tags are stripped, the rest escaped');
     }
 
     public function testABadTokenIsReportedWithoutEchoingIt(): void
@@ -152,6 +155,24 @@ final class AdminPageTest extends TestCase
         $html = $page->handle('GET', [], []);
         $this->assertStringContainsString('not valid', $html);
         $this->assertStringContainsString('Password field', $html);
+    }
+
+    public function testEachServerShowsItsOwnProductsAndDailyCheck(): void
+    {
+        $page = $this->page();
+        $preview = $page->handle('POST', ['action' => 'preview'], ['cx_token' => $this->token()] + $this->selection());
+        $page->handle('POST', ['action' => 'create'], ['cx_token' => $this->token(), 'cx_selection' => $this->hiddenValue($preview, 'cx_selection'), 'cx_fingerprint' => $this->hiddenValue($preview, 'cx_fingerprint')]);
+        $pid = (int) array_key_first($this->store->products);
+        $this->store->cachePut('sync:2', (string) json_encode(['at' => $this->store->now, 'products' => 3, 'below' => 7, 'soldOut' => 0, 'gone' => 0, 'failed' => 0]), 600);
+
+        $one = $page->handle('GET', ['server' => '1'], []);
+        $this->assertStringContainsString('Product #' . $pid, $one);
+        $two = $page->handle('GET', ['server' => '2'], []);
+        $this->assertStringNotContainsString('Product #' . $pid, $two, 'server 2 has no product for this size yet');
+        $this->assertStringContainsString('<option value="2" selected>', $two);
+
+        $this->assertStringNotContainsString('7 below cost', $page->handle('GET', ['action' => 'sync', 'server' => '1'], []));
+        $this->assertStringContainsString('7 below cost', $page->handle('GET', ['action' => 'sync', 'server' => '2'], []));
     }
 
     public function testNoServerYetExplainsHowToConnect(): void
@@ -167,7 +188,7 @@ final class AdminPageTest extends TestCase
         $page->handle('POST', ['action' => 'create'], ['cx_token' => $this->token(), 'cx_selection' => $this->hiddenValue($preview, 'cx_selection'), 'cx_fingerprint' => $this->hiddenValue($preview, 'cx_fingerprint')]);
         $pid = (int) array_key_first($this->store->products);
         $this->api->answers['listPlans'] = CatalogFixtures::plans(['vps-nvme-4-singapore' => CatalogFixtures::plan('vps-nvme-4-singapore', 'vps', 'VPS NVMe 4', 'singapore', [1 => 120000, 12 => 1300000], false)]);
-        $this->store->cacheForget('plans:');
+        $this->store->cacheForget('api:1:');
 
         $sync = $page->handle('GET', ['action' => 'sync'], []);
         $this->assertStringContainsString('Sold out', $sync);

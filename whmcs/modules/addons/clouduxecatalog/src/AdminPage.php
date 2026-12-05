@@ -98,7 +98,7 @@ final class AdminPage
         $catalog = $reader->catalog();
         $currency = $connection['currency'] ?? $catalog->currency();
         $h .= $view->connection($connection, $server['name'], $server['id'], $currency, $reader->cachedAt());
-        return $h . $view->catalog($catalog, $server['id'], $this->mapped(), $reader->cachedAt());
+        return $h . $view->catalog($catalog, $server['id'], $this->mapped($server['id']), $reader->cachedAt());
     }
 
     private function refreshed(View $view, CatalogReader $reader, array $server, array $servers): string
@@ -149,7 +149,7 @@ final class AdminPage
             $sizes[$key] = ['size' => $size, 'chosen' => array_values(array_unique($planIds))];
             $forms = [];
             foreach ($size['plans'] as $plan) {
-                if ($size['type'] === 'proxy' || $plan['region'] === null) {
+                if ($size['type'] === 'proxy') {
                     $forms[] = $reader->planForm($plan['id']);
                     break;
                 }
@@ -159,7 +159,7 @@ final class AdminPage
             }
             foreach ($forms as $form) {
                 $images += $form['images'];
-                if ($size['type'] === 'proxy' || ($form['profiles'] !== [] && $form['images'] === [])) {
+                if ($size['type'] === 'proxy') {
                     $profiles[$key] = $form['profiles'];
                 }
             }
@@ -168,7 +168,7 @@ final class AdminPage
             throw new PricingError('The plans you ticked are no longer in your Clouduxe catalog. Reload the catalog and pick again.');
         }
         $currency = $catalog->currency() ?? '';
-        $existing = array_intersect_key($this->mapped(), $sizes);
+        $existing = array_intersect_key($this->mapped($serverId), $sizes);
         return $view->configure($serverId, $sizes, $images, $profiles, $this->store->productGroups(), $this->store->serverGroups($serverId), $this->store->currencies(), $currency, $existing, $prefill);
     }
 
@@ -205,7 +205,7 @@ final class AdminPage
     private function sync(View $view, CatalogReader $reader, int $serverId): string
     {
         $report = (new Sync($this->store))->report($reader->catalog(), $serverId);
-        $last = $this->store->cacheGet('sync_report');
+        $last = $this->store->cacheGet(Sync::reportKey($serverId));
         $lastRun = is_string($last) ? json_decode($last, true) : null;
         return $view->sync($serverId, $report, is_array($lastRun) ? $lastRun : null, 'configproducts.php?action=edit&id=');
     }
@@ -234,7 +234,7 @@ final class AdminPage
                 $warn = View::messages([['level' => 'warning', 'text' => 'Costs, stock or prices changed since the preview, so nothing was changed. Check the new preview and confirm again.']]);
                 return $warn . ($op === 'reprice' ? $view->repricePreview($serverId, $preview, $fingerprint) : $view->hidePreview($serverId, $preview, $ids, $fingerprint));
             }
-            $messages = $op === 'reprice' ? $sync->applyReprice($preview, ($this->clock)()) : $sync->applyHide($preview);
+            $messages = $op === 'reprice' ? $sync->applyReprice($preview, $serverId, ($this->clock)()) : $sync->applyHide($preview);
             foreach ($messages as $m) {
                 $this->log('Clouduxe admin page: ' . $m['text']);
             }
@@ -243,11 +243,11 @@ final class AdminPage
         return $op === 'reprice' ? $view->repricePreview($serverId, $preview, $fingerprint) : $view->hidePreview($serverId, $preview, $ids, $fingerprint);
     }
 
-    /** @return array<string, int> size key => product id */
-    private function mapped(): array
+    /** @return array<string, int> size key => product id, for this WHMCS server only */
+    private function mapped(int $serverId): array
     {
         $out = [];
-        foreach ($this->store->mappings() as $row) {
+        foreach ($this->store->mappings($serverId) as $row) {
             $out[(string) $row['sizeKey']] = (int) $row['productId'];
         }
         return $out;

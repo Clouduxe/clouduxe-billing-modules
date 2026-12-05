@@ -8,7 +8,8 @@ use Clouduxe\BillingModules\Core\OrderSpec;
 
 /**
  * Compares what each product made here sells for in WHMCS today with what Clouduxe charges you today. It reads the
- * live WHMCS prices (you may have changed them since), never only what was recorded at creation.
+ * live WHMCS prices (you may have changed them since), never only what was recorded at creation, in every WHMCS
+ * currency the product is on: a currency other than your Clouduxe one is compared through your WHMCS exchange rates.
  *
  * It never changes a price by itself. Two actions do, each only for products the host ticks and after a preview:
  *  - reprice: applies the product's recorded markup or fixed amount again to today's costs;
@@ -24,19 +25,22 @@ final class Sync
     /**
      * One entry per recorded product of this WHMCS server.
      *
-     * @return list<array{sizeKey: string, productId: int, name: string, exists: bool, hidden: bool, currency: string, sellCurrency: string, rule: ?PriceRule, lines: list<array>, below: bool, soldOut: bool, gone: bool, costChanged: bool, comparable: bool}>
+     * @return list<array{sizeKey: string, productId: int, name: string, exists: bool, hidden: bool, currency: string, sellCurrency: string, rule: ?PriceRule, lines: list<array>, below: bool, soldOut: bool, gone: bool, costChanged: bool, comparable: bool, currencies: list<string>}>
      */
     public function report(Catalog $catalog, int $serverId): array
     {
         $out = [];
         $currencies = $this->store->currencies();
-        foreach ($this->store->mappings() as $row) {
-            if ((int) ($row['serverId'] ?? 0) !== $serverId) {
-                continue;
-            }
+        foreach ($this->store->mappings($serverId) as $row) {
             $out[] = $this->entry($row, $catalog, $currencies);
         }
         return $out;
+    }
+
+    /** The cache name of the daily check's counts for one server. */
+    public static function reportKey(int $serverId): string
+    {
+        return 'sync:' . $serverId;
     }
 
     /** Counts for the cron's summary and the page's badges. @return array{products: int, below: int, soldOut: int, gone: int} */
@@ -66,7 +70,9 @@ final class Sync
             if (!in_array($e['productId'], $productIds, true)) {
                 continue;
             }
-            $item = ['productId' => $e['productId'], 'name' => $e['name'], 'skip' => null, 'lines' => [], 'base' => [], 'delta' => [], 'currencyId' => (int) $e['currencyId'], 'sellCurrency' => $e['sellCurrency'], 'cost' => []];
+            $item = ['productId' => $e['productId'], 'sizeKey' => $e['sizeKey'], 'name' => $e['name'], 'skip' => null, 'lines' => [], 'base' => [], 'delta' => [], 'currencyId' => (int) $e['currencyId'], 'sellCurrency' => $e['sellCurrency'], 'cost' => []];
+            // Only the product's own currency is priced again; lines in other currencies are left as they are.
+            $own = array_values(array_filter($e['lines'], static fn (array $l): bool => $l['currencyId'] === (int) $e['currencyId']));
             $rule = $e['rule'];
             if (!$e['exists']) {
                 $item['skip'] = 'The product no longer exists in WHMCS.';
@@ -84,7 +90,7 @@ final class Sync
                     $costs[$planId] = $plan['cycles'];
                     $labels[$planId] = Catalog::regionLabel($plan['region']);
                 }
-                foreach ($e['lines'] as $l) {
+                foreach ($own as $l) {
                     $cycles[$l['months']] = true;
                 }
                 $ctx = new PriceContext($e['currency'], $e['sellCurrency'], (int) $e['currencyId']);
@@ -93,7 +99,7 @@ final class Sync
                     $item['skip'] = implode(' ', $quote->problems ?: ['Today\'s costs cannot be priced with this rule.']);
                 } else {
                     $now = [];
-                    foreach ($e['lines'] as $l) {
+                    foreach ($own as $l) {
                         $now[$l['planId']][$l['months']] = $l['sell'];
                     }
                     foreach ($quote->lines as $l) {
@@ -117,7 +123,7 @@ final class Sync
      *
      * @return list<array{level: string, text: string}>
      */
-    public function applyReprice(array $preview, int $now): array
+    public function applyReprice(array $preview, int $serverId, int $now): array
     {
         $messages = [];
         foreach ($preview as $item) {
@@ -151,9 +157,9 @@ final class Sync
                 }
                 $this->store->setSubOptionPricing($sub['id'], $item['currencyId'], $full);
             }
-            $row = $this->mappingFor($item['productId']);
-            if ($row !== null) {
-                $this->store->saveMapping($row['sizeKey'], ['cost' => $item['cost'], 'updatedAt' => $now]);
+            $row = $this->store->mapping($serverId, $item['sizeKey']);
+            if ($row !== null && (int) $row['productId'] === $item['productId']) {
+                $this->store->saveMapping($serverId, $item['sizeKey'], ['cost' => $item['cost'], 'updatedAt' => $now]);
             }
             $messages[] = ['level' => 'success', 'text' => 'New prices saved for ' . $item['name'] . ' (#' . $item['productId'] . ').'];
         }
@@ -231,8 +237,15 @@ final class Sync
             }
         }
         $costCurrency = (string) ($row['currency'] ?? '');
-        $ctx = $sellCode === '' ? null : PriceContext::from($costCurrency, $currencyId, $currencies);
         $recorded = is_array($row['cost'] ?? null) ? $row['cost'] : [];
+        // Every WHMCS currency the product is on today: the one it was made in, and any the host switched on since.
+        $priced = [];
+        foreach ($product === null ? [] : $currencies as $c) {
+            $base = $this->store->productPricing($pid, $c['id']);
+            if (array_filter($base, static fn (?string $v): bool => $v !== null) !== [] || $c['id'] === $currencyId) {
+                $priced[] = ['ctx' => PriceContext::from($costCurrency, $c['id'], $currencies), 'base' => $base];
+            }
+        }
         $e = [
             'sizeKey' => (string) $row['sizeKey'],
             'productId' => $pid,
@@ -249,9 +262,9 @@ final class Sync
             'soldOut' => false,
             'gone' => false,
             'costChanged' => false,
-            'comparable' => $ctx !== null && $ctx->comparable(),
+            'comparable' => $priced !== [] && array_filter($priced, static fn (array $x): bool => !$x['ctx']->comparable()) === [],
+            'currencies' => array_map(static fn (array $x): string => $x['ctx']->sellCurrency, $priced),
         ];
-        $base = $product === null || $ctx === null ? [] : $this->store->productPricing($pid, $currencyId);
         $subs = $product === null ? [] : $this->planSubs($pid);
         foreach ((is_array($row['planIds'] ?? null) ? $row['planIds'] : []) as $planId) {
             $plan = $catalog->plan((string) $planId);
@@ -263,32 +276,37 @@ final class Sync
             if (!$plan['available']) {
                 $e['soldOut'] = true;
             }
-            $delta = isset($subs[$plan['id']]) && $ctx !== null ? $this->store->subOptionPricing($subs[$plan['id']]['id'], $currencyId) : [];
-            foreach ($base as $months => $price) {
-                $sell = $price === null || $ctx === null ? null : Money::fromStored($price, $ctx->sellCurrency);
-                $cost = $plan['cycles'][$months] ?? null;
-                if ($sell === null || $cost === null) {
-                    continue;
+            foreach ($priced as $x) {
+                $ctx = $x['ctx'];
+                $delta = isset($subs[$plan['id']]) ? $this->store->subOptionPricing($subs[$plan['id']]['id'], $ctx->sellCurrencyId) : [];
+                foreach ($x['base'] as $months => $price) {
+                    $sell = $price === null ? null : Money::fromStored($price, $ctx->sellCurrency);
+                    $cost = $plan['cycles'][$months] ?? null;
+                    if ($sell === null || $cost === null) {
+                        continue;
+                    }
+                    $sell += Money::fromStored($delta[$months] ?? '0', $ctx->sellCurrency) ?? 0;
+                    $inSell = $ctx->costInSellCurrency($cost);
+                    $then = $recorded[$plan['id']][$months] ?? null;
+                    $line = [
+                        'planId' => $plan['id'],
+                        'region' => Catalog::regionLabel($plan['region']),
+                        'months' => (int) $months,
+                        'currencyId' => $ctx->sellCurrencyId,
+                        'currency' => $ctx->sellCurrency,
+                        'cost' => $cost,
+                        'costThen' => is_int($then) ? $then : null,
+                        'costInSell' => $inSell,
+                        'sell' => $sell,
+                        'marginBp' => $inSell === null ? null : Money::marginBasisPoints($sell, $inSell),
+                        'below' => $inSell !== null && $sell < $inSell,
+                        'soldOut' => !$plan['available'],
+                        'subHidden' => (bool) ($subs[$plan['id']]['hidden'] ?? false),
+                    ];
+                    $e['below'] = $e['below'] || $line['below'];
+                    $e['costChanged'] = $e['costChanged'] || ($line['costThen'] !== null && $line['costThen'] !== $cost);
+                    $e['lines'][] = $line;
                 }
-                $sell += Money::fromStored($delta[$months] ?? '0', $ctx->sellCurrency) ?? 0;
-                $inSell = $ctx->costInSellCurrency($cost);
-                $then = $recorded[$plan['id']][$months] ?? null;
-                $line = [
-                    'planId' => $plan['id'],
-                    'region' => Catalog::regionLabel($plan['region']),
-                    'months' => (int) $months,
-                    'cost' => $cost,
-                    'costThen' => is_int($then) ? $then : null,
-                    'costInSell' => $inSell,
-                    'sell' => $sell,
-                    'marginBp' => $inSell === null ? null : Money::marginBasisPoints($sell, $inSell),
-                    'below' => $inSell !== null && $sell < $inSell,
-                    'soldOut' => !$plan['available'],
-                    'subHidden' => (bool) ($subs[$plan['id']]['hidden'] ?? false),
-                ];
-                $e['below'] = $e['below'] || $line['below'];
-                $e['costChanged'] = $e['costChanged'] || ($line['costThen'] !== null && $line['costThen'] !== $cost);
-                $e['lines'][] = $line;
             }
         }
         return $e;
@@ -307,15 +325,5 @@ final class Sync
             $out[$sub['value']] = ['id' => $sub['id'], 'hidden' => $sub['hidden']];
         }
         return $out;
-    }
-
-    private function mappingFor(int $productId): ?array
-    {
-        foreach ($this->store->mappings() as $row) {
-            if ((int) $row['productId'] === $productId) {
-                return $row;
-            }
-        }
-        return null;
     }
 }

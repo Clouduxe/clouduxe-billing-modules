@@ -47,7 +47,14 @@ final class Catalog
         if (!is_array($p) || !is_string($p['id'] ?? null) || preg_match(self::ID_PATTERN, $p['id']) !== 1 || !is_string($p['type'] ?? null) || $p['type'] === '') {
             return null;
         }
-        $region = is_string($p['region'] ?? null) && preg_match('/\A[a-z0-9-]{1,40}\z/', $p['region']) === 1 ? $p['region'] : null;
+        $region = null;
+        if (is_string($p['region'] ?? null) && $p['region'] !== '') {
+            if (preg_match('/\A[a-z0-9-]{1,40}\z/', $p['region']) !== 1) {
+                // A region this page cannot name safely: the plan is left out, never sold as if it had no region.
+                return null;
+            }
+            $region = $p['region'];
+        }
         $cycles = [];
         foreach ((is_array($p['cycles'] ?? null) ? $p['cycles'] : []) as $months => $c) {
             if (is_array($c)) {
@@ -60,20 +67,35 @@ final class Catalog
                 $amount = $c;
             }
             if (is_int($m) && in_array($m, \Clouduxe\BillingModules\Core\OrderSpec::CYCLES, true)) {
-                $cycles[$m] = is_int($amount) && $amount >= 0 ? $amount : null;
+                // Zero is not a price Clouduxe sells at: kept as "no price", so it is never sold for nothing.
+                $cycles[$m] = is_int($amount) && $amount > 0 ? $amount : null;
             }
         }
         ksort($cycles);
+        $name = self::plainText($p['name'] ?? null);
         return [
             'id' => $p['id'],
             'type' => strtolower($p['type']),
-            'name' => is_string($p['name'] ?? null) && $p['name'] !== '' ? $p['name'] : $p['id'],
-            'description' => is_string($p['description'] ?? null) ? $p['description'] : '',
+            'name' => $name !== '' ? $name : $p['id'],
+            'description' => self::plainText($p['description'] ?? null),
             'region' => $region,
             'available' => ($p['available'] ?? true) !== false,
             'currency' => is_string($p['currency'] ?? null) && preg_match('/\A[A-Z]{3}\z/', $p['currency']) === 1 ? $p['currency'] : null,
             'cycles' => $cycles,
         ];
+    }
+
+    /**
+     * Text from Clouduxe as plain text, for WHMCS fields that show it as HTML (product names and descriptions, option
+     * entries): tags stripped, whitespace collapsed, at most 250 characters.
+     */
+    public static function plainText(mixed $v): string
+    {
+        if (!is_string($v)) {
+            return '';
+        }
+        $text = trim((string) preg_replace('/\s+/u', ' ', strip_tags($v)));
+        return preg_match('/\A.{0,250}/su', $text, $m) === 1 ? $m[0] : '';
     }
 
     /** @return array<string, array{id: string, type: string, name: string, description: string, region: ?string, available: bool, currency: ?string, cycles: array<int, ?int>}> */

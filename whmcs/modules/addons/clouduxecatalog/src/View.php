@@ -262,7 +262,8 @@ final class View
             $label = $c['code'] . ($c['code'] === $costCurrency ? ' (your Clouduxe currency)' : ' (differs from your Clouduxe currency, ' . $costCurrency . ')');
             $b .= '<option value="' . $c['id'] . '"' . ($c['id'] === $pick || ($pick === 0 && $c['default']) ? ' selected' : '') . '>' . $e($label) . '</option>';
         }
-        $b .= '</select><span class="help-block">Your other WHMCS currencies get these products switched off until you set their prices on the product\'s Pricing tab. '
+        $b .= '</select><span class="help-block">Your other WHMCS currencies get new products switched off until you set their prices on the product\'s Pricing tab (and each region\'s extra on its Plan option). '
+            . 'A product that already exists stays in the currency it was made in. '
             . 'In a currency that differs from ' . $e($costCurrency) . ', nothing is converted for you: type your prices.</span></div>';
         $mode = (string) ($prefill->rule['mode'] ?? 'markup');
         $radio = static fn (string $v, string $label) => '<div class="radio"><label><input type="radio" name="cx_mode" value="' . $v . '"' . ($mode === $v ? ' checked' : '') . '> ' . $label . '</label></div>';
@@ -274,7 +275,7 @@ final class View
         foreach (['none' => 'None', 'whole' => 'Up to the next .00', '99' => 'Up to the next .99'] as $v => $label) {
             $b .= '<option value="' . $v . '"' . ($round === $v ? ' selected' : '') . '>' . $label . '</option>';
         }
-        $b .= '</select></div>';
+        $b .= '</select>' . (Money::unit($costCurrency) === 1 ? '<span class="help-block">' . $e($costCurrency) . ' has no decimals, so rounding changes nothing.</span>' : '') . '</div>';
         $b .= '<h5>Typed prices</h5><p class="text-muted">Used with "Type my prices" only, in the WHMCS currency chosen above. One price per cycle covers every region of the size. Your cost is shown for each region.</p>';
         $b .= '<div class="table-responsive"><table class="table table-condensed"><thead><tr><th>Size</th>';
         foreach (\Clouduxe\BillingModules\Core\OrderSpec::CYCLES as $m) {
@@ -299,7 +300,7 @@ final class View
         $b .= '<div class="checkbox"><label><input type="checkbox" name="cx_below_cost" value="1"' . (($prefill->rule['below_cost'] ?? '') === '1' ? ' checked' : '') . '> Allow prices below cost (you lose money on every such order)</label></div>';
         $b .= '<div class="checkbox"><label><input type="checkbox" name="cx_unchecked_ok" value="1"' . (($prefill->rule['unchecked_ok'] ?? '') === '1' ? ' checked' : '') . '> I checked these prices cover my cost (needed only when WHMCS has no exchange rate to compare them)</label></div>';
         if ($existing !== []) {
-            $b .= '<div class="checkbox"><label><input type="checkbox" name="cx_update_prices" value="1"' . ($prefill->updatePrices ? ' checked' : '') . '> Update prices on products that already exist (otherwise only missing regions and systems are added)</label></div>';
+            $b .= '<div class="checkbox"><label><input type="checkbox" name="cx_update_prices" value="1"' . ($prefill->updatePrices ? ' checked' : '') . '> Update prices on products that already exist: every region on the product is priced again for the ticked cycles, and other cycles keep their prices (otherwise only missing regions and systems are added)</label></div>';
         }
         $b .= '</div></div>';
         $b .= '<button type="submit" class="btn btn-primary">Preview prices</button> <a class="btn btn-default" href="' . $e($this->link('', ['server' => $serverId])) . '">Back to the catalog</a>';
@@ -317,26 +318,29 @@ final class View
                 . ($ctx->comparable() ? 'The "cost in ' . self::e($ctx->sellCurrency) . '" column is only a suggestion from your WHMCS exchange rates: check it.' : 'WHMCS has no exchange rate for ' . self::e($ctx->costCurrency) . ', so the prices cannot be compared with your cost.') . '</div>';
         }
         foreach ($prepared['products'] as $p) {
-            $q = $p['quote'];
             $h .= '<div class="panel panel-default"><div class="panel-heading"><h3 class="panel-title">' . self::e($p['name']);
-            $h .= $p['existing'] !== null ? ' <span class="label label-info">Already product #' . (int) $p['existing']['productId'] . '</span>' : ' <span class="label label-default">New product</span>';
+            $h .= match ($p['mode']) {
+                Builder::UPDATE => ' <span class="label label-info">Already product #' . (int) $p['existing']['productId'] . '</span>',
+                Builder::FINISH => ' <span class="label label-warning">Product #' . (int) $p['existing']['productId'] . ', half made: it is finished</span>',
+                default => ' <span class="label label-default">New product</span>',
+            };
             $h .= '</h3></div><div class="panel-body">';
             foreach ($p['problems'] as $msg) {
                 $h .= '<div class="alert alert-danger">' . self::e($msg) . '</div>';
             }
-            foreach ($q->problems as $msg) {
-                $h .= '<div class="alert alert-danger">' . self::e($msg) . '</div>';
-            }
-            foreach (array_merge($p['warnings'], $q->notes) as $msg) {
+            foreach (array_merge($p['warnings'], $p['notes']) as $msg) {
                 $h .= '<div class="alert alert-warning">' . self::e($msg) . '</div>';
             }
-            if ($p['existing'] !== null) {
-                $h .= '<p class="text-muted">' . ($s->updatePrices ? 'Its prices will be replaced with these.' : 'Missing regions and systems are added; its current prices stay as they are.') . '</p>';
+            if ($p['mode'] === Builder::UPDATE) {
+                $h .= '<p class="text-muted">' . ($s->updatePrices
+                    ? 'Every region of the product is priced again for ' . self::e(Builder::cycleList($p['cycles']) ?: 'no cycle') . '. Its other cycles keep their live prices.'
+                    : 'Missing regions and systems are added, each priced from the product\'s live price on every cycle it is sold on; its current prices stay as they are.')
+                    . ' The table shows what your customers will pay; "kept" marks a price that does not change.</p>';
             }
             if ($p['images'] !== []) {
                 $h .= '<p>Operating System option: ' . self::e(implode(', ', $p['images'])) . '</p>';
             }
-            $h .= self::linesTable($q->lines, $p['labels'], $ctx);
+            $h .= self::linesTable($p['lines'], $ctx);
             $h .= '</div></div>';
         }
         if ($ready) {
@@ -351,8 +355,8 @@ final class View
         return $h;
     }
 
-    /** @param array<string, string> $labels plan id => region */
-    public static function linesTable(array $lines, array $labels, PriceContext $ctx): string
+    /** @param list<array{planId: string, region: string, months: int, cost: int, costInSell: ?int, sell: int, marginBp: ?int, below: bool, kept: bool}> $lines */
+    public static function linesTable(array $lines, PriceContext $ctx): string
     {
         if ($lines === []) {
             return '';
@@ -362,9 +366,9 @@ final class View
         if (!$same) {
             $h .= '<th>Cost in ' . self::e($ctx->sellCurrency) . ' (suggestion)</th>';
         }
-        $h .= '<th>Sell price</th><th>Margin</th></tr></thead><tbody>';
+        $h .= '<th>Customers pay</th><th>Margin</th></tr></thead><tbody>';
         foreach ($lines as $l) {
-            $h .= '<tr' . ($l['below'] ? ' class="danger"' : '') . '><td>' . self::e($labels[$l['planId']] ?? $l['planId']) . '</td><td>' . self::e(Quote::cycleName($l['months'])) . '</td>';
+            $h .= '<tr' . ($l['below'] ? ' class="danger"' : '') . '><td>' . self::e($l['region']) . (!empty($l['kept']) ? ' <span class="label label-default">kept</span>' : '') . '</td><td>' . self::e(Quote::cycleName($l['months'])) . '</td>';
             $h .= '<td>' . self::e(Money::show($l['cost'], $ctx->costCurrency)) . '</td>';
             if (!$same) {
                 $h .= '<td>' . ($l['costInSell'] === null ? 'n/a' : self::e(Money::show($l['costInSell'], $ctx->sellCurrency))) . '</td>';
@@ -379,9 +383,11 @@ final class View
     public function sync(int $serverId, array $report, ?array $lastRun, string $productLinkBase): string
     {
         $s = Sync::summary($report);
-        $h = '<p class="text-muted">Today\'s Clouduxe cost against your live WHMCS prices. Nothing here changes a price unless you tick products, preview, and confirm.</p>';
+        $h = '<p class="text-muted">Today\'s Clouduxe cost against your live WHMCS prices, in every currency a product is on. Nothing here changes a price unless you tick products, preview, and confirm.</p>';
+        $h .= '<p class="text-muted">If you switch on another currency for one of these products, set each region\'s extra in that currency too (the product\'s configurable options, Plan, pricing): a region\'s extra starts at 0.00 there, so without it every region sells at the product\'s own price.</p>';
         if ($lastRun !== null) {
-            $h .= '<p class="text-muted">Daily check ' . self::e(gmdate('Y-m-d H:i', (int) $lastRun['at'])) . ' UTC: ' . (int) $lastRun['below'] . ' below cost, ' . (int) $lastRun['soldOut'] . ' with sold-out plans.</p>';
+            $h .= '<p class="text-muted">Daily check of this server ' . self::e(gmdate('Y-m-d H:i', (int) ($lastRun['at'] ?? 0))) . ' UTC: '
+                . (!empty($lastRun['failed']) ? 'Clouduxe could not be read.' : (int) ($lastRun['below'] ?? 0) . ' below cost, ' . (int) ($lastRun['soldOut'] ?? 0) . ' with sold-out plans.') . '</p>';
         }
         if ($report === []) {
             return $h . '<div class="alert alert-info">No products have been made from this page yet for this server.</div>';
@@ -413,18 +419,18 @@ final class View
             $b .= '<div class="panel panel-' . ($e['below'] ? 'danger' : 'default') . '"><div class="panel-heading"><label style="margin:0"><input type="checkbox" name="cx_products[]" value="' . (int) $e['productId'] . '"> '
                 . self::e($e['name']) . '</label> <a href="' . self::e($productLinkBase . (int) $e['productId']) . '">#' . (int) $e['productId'] . '</a>' . $flags . '</div>';
             if ($e['lines'] !== []) {
-                $sameCur = $e['currency'] === $e['sellCurrency'];
+                $converted = array_filter($e['lines'], static fn (array $l): bool => $l['currency'] !== $e['currency']) !== [];
                 $b .= '<table class="table table-condensed"><thead><tr><th>Region</th><th>Cycle</th><th>Cost now (' . self::e($e['currency']) . ')</th><th>Cost when made</th>'
-                    . ($sameCur ? '' : '<th>Cost in ' . self::e($e['sellCurrency']) . ' (estimate)</th>') . '<th>Your price</th><th>Margin</th></tr></thead><tbody>';
+                    . ($converted ? '<th>Cost in the price\'s currency (estimate)</th>' : '') . '<th>Customers pay</th><th>Margin</th></tr></thead><tbody>';
                 foreach ($e['lines'] as $l) {
                     $b .= '<tr' . ($l['below'] ? ' class="danger"' : '') . '><td>' . self::e($l['region']) . ($l['soldOut'] ? ' <span class="label label-warning">Sold out</span>' : '') . ($l['subHidden'] ? ' <span class="label label-default">Hidden</span>' : '') . '</td>';
                     $b .= '<td>' . self::e(Quote::cycleName($l['months'])) . '</td><td>' . self::e(Money::show($l['cost'], $e['currency'])) . '</td>';
                     $b .= '<td>' . ($l['costThen'] === null ? 'n/a' : self::e(Money::show($l['costThen'], $e['currency']))) . '</td>';
-                    if (!$sameCur) {
-                        $b .= '<td>' . ($l['costInSell'] === null ? 'n/a' : self::e(Money::show($l['costInSell'], $e['sellCurrency']))) . '</td>';
+                    if ($converted) {
+                        $b .= '<td>' . ($l['currency'] === $e['currency'] ? '' : ($l['costInSell'] === null ? 'no exchange rate' : self::e(Money::show($l['costInSell'], $l['currency'])))) . '</td>';
                     }
-                    $margin = $l['costInSell'] === null ? 'n/a' : Money::show($l['sell'] - $l['costInSell'], $e['sellCurrency']) . ' (' . Money::showPercent($l['marginBp']) . ')';
-                    $b .= '<td>' . self::e(Money::show($l['sell'], $e['sellCurrency'])) . '</td><td' . ($l['below'] ? ' class="text-danger"' : '') . '><strong>' . self::e($margin) . '</strong></td></tr>';
+                    $margin = $l['costInSell'] === null ? 'n/a' : Money::show($l['sell'] - $l['costInSell'], $l['currency']) . ' (' . Money::showPercent($l['marginBp']) . ')';
+                    $b .= '<td>' . self::e(Money::show($l['sell'], $l['currency'])) . '</td><td' . ($l['below'] ? ' class="text-danger"' : '') . '><strong>' . self::e($margin) . '</strong></td></tr>';
                 }
                 $b .= '</tbody></table>';
             }

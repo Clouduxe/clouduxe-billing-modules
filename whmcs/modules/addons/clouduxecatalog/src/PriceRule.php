@@ -109,7 +109,8 @@ final class PriceRule
             self::FIXED => Money::show($this->fixedPerMonth, $currency) . ' a month on top of cost',
             default => 'your own typed prices',
         };
-        if ($this->computed() && $this->rounding !== self::ROUND_NONE) {
+        // A currency with no minor unit has nothing after the point to round: say nothing about .00 or .99 there.
+        if ($this->computed() && $this->rounding !== self::ROUND_NONE && Money::unit($currency) > 1) {
             $what .= $this->rounding === self::ROUND_99 ? ', rounded up to .99' : ', rounded up to .00';
         }
         return $what;

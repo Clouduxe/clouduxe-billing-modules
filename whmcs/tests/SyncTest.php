@@ -99,7 +99,7 @@ final class SyncTest extends TestCase
         // Mumbai now costs 1,300: 20% is 1,560; Singapore 1,200 is 1,440 and becomes the cheaper base.
         $this->assertSame([1 => 144000, 12 => 1320000], $preview[0]['base']);
         $this->assertSame(12000, $preview[0]['delta']['vps-nvme-4-mumbai'][1]);
-        $messages = $sync->applyReprice($preview, $this->store->now + 60);
+        $messages = $sync->applyReprice($preview, 1, $this->store->now + 60);
         $this->assertSame('success', $messages[0]['level']);
         $this->assertSame('1440.00', $this->store->productPricing($this->pid, 1)[1]);
         $this->assertSame('120.00', $this->store->subOptionPricing($this->store->subId($this->pid, 'vps-nvme-4-mumbai'), 1)[1]);
@@ -107,16 +107,16 @@ final class SyncTest extends TestCase
         $this->assertNull($this->store->productPricing($this->pid, 2)[1], 'other currencies untouched');
         $after = (new Sync($this->store))->report($dearer, 1)[0];
         $this->assertFalse($after['below']);
-        $this->assertSame(130000, $this->store->mapping('vps-nvme-4')['cost']['vps-nvme-4-mumbai'][1], 'today\'s cost is recorded');
+        $this->assertSame(130000, $this->store->mapping(1, 'vps-nvme-4')['cost']['vps-nvme-4-mumbai'][1], 'today\'s cost is recorded');
     }
 
     public function testTypedProductsAreNotRepriced(): void
     {
-        $this->store->saveMapping('vps-nvme-4', ['rule' => ['mode' => 'typed']]);
+        $this->store->saveMapping(1, 'vps-nvme-4', ['rule' => ['mode' => 'typed']]);
         $preview = (new Sync($this->store))->repricePreview($this->catalog(), 1, [$this->pid]);
         $this->assertStringContainsString('typed by hand', (string) $preview[0]['skip']);
         $before = $this->store->pricing;
-        $msg = (new Sync($this->store))->applyReprice($preview, $this->store->now);
+        $msg = (new Sync($this->store))->applyReprice($preview, 1, $this->store->now);
         $this->assertSame('info', $msg[0]['level']);
         $this->assertSame($before, $this->store->pricing);
     }

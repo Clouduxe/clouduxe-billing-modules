@@ -56,7 +56,7 @@ final class BuilderTest extends TestCase
     {
         $s ??= $this->selection();
         $prepared = $this->builder()->prepare($s, $c ?? $this->catalog());
-        $this->assertTrue(Builder::ready($prepared), json_encode(array_map(static fn ($p) => [$p['problems'], $p['quote']->problems], $prepared['products'])));
+        $this->assertTrue(Builder::ready($prepared), json_encode(array_map(static fn ($p) => $p['problems'], $prepared['products'])));
         return $this->builder()->apply($prepared, $s, $this->store->now);
     }
 
@@ -102,7 +102,7 @@ final class BuilderTest extends TestCase
     public function testTheMappingRecordsPlansAndCostAtCreation(): void
     {
         $this->build();
-        $row = $this->store->mapping('vps-nvme-4');
+        $row = $this->store->mapping(1, 'vps-nvme-4');
         $this->assertSame(array_key_first($this->store->products), $row['productId']);
         $this->assertSame(['mumbai' => 'vps-nvme-4-mumbai', 'singapore' => 'vps-nvme-4-singapore'], $row['planIds']);
         $this->assertSame(100000, $row['cost']['vps-nvme-4-mumbai'][1]);
@@ -132,7 +132,7 @@ final class BuilderTest extends TestCase
         $this->assertStringContainsString('added Singapore', $msg[0]['text']);
         $this->assertSame(['vps-nvme-4-mumbai|Mumbai', 'vps-nvme-4-singapore|Singapore'], $this->store->optionEntries($pid, 'Plan'));
         $this->assertSame('1500.00', $this->store->productPricing($pid, 1)[1], 'the host\'s own price is kept');
-        $this->assertArrayHasKey('vps-nvme-4-singapore', $this->store->mapping('vps-nvme-4')['cost']);
+        $this->assertArrayHasKey('vps-nvme-4-singapore', $this->store->mapping(1, 'vps-nvme-4')['cost']);
 
         $msg = $this->build($this->selection(['cx_update_prices' => '1']));
         $this->assertStringContainsString('prices updated', $msg[0]['text']);
@@ -148,42 +148,44 @@ final class BuilderTest extends TestCase
         $msg = $this->build();
         $this->assertSame('success', $msg[0]['level']);
         $this->assertStringContainsString('earlier product #' . $old . ' was deleted', $msg[0]['text']);
-        $this->assertNotSame($old, $this->store->mapping('vps-nvme-4')['productId']);
+        $this->assertNotSame($old, $this->store->mapping(1, 'vps-nvme-4')['productId']);
     }
 
     public function testASizeClaimedByAnotherRequestIsSkipped(): void
     {
-        $this->assertTrue($this->store->claim('vps-nvme-4', 1, 'vps', $this->store->now - 30));
+        $this->assertTrue($this->store->claim(1, 'vps-nvme-4', 'vps', $this->store->now - 30));
         $msg = $this->build();
         $this->assertSame('warning', $msg[0]['level']);
-        $this->assertStringContainsString('being created by another request', $msg[0]['text']);
+        $this->assertStringContainsString('being set up by another request', $msg[0]['text']);
         $this->assertSame([], $this->store->products);
-        $this->assertFalse($this->store->claim('vps-nvme-4', 1, 'vps', $this->store->now), 'the size key is unique');
+        $this->assertFalse($this->store->claim(1, 'vps-nvme-4', 'vps', $this->store->now), 'the server and size key are unique');
+        $this->assertTrue($this->store->claim(2, 'vps-nvme-4', 'vps', $this->store->now), 'another server may claim the same size');
 
-        $this->store->catalog['vps-nvme-4']['claimedAt'] = $this->store->now - Builder::CLAIM_SECONDS - 1;
+        $this->store->catalog['1:vps-nvme-4']['claimedAt'] = $this->store->now - Builder::CLAIM_SECONDS - 1;
         $this->assertSame('success', $this->build()[0]['level'], 'a stale claim is taken over');
     }
 
     public function testAFailureBeforeTheProductLeavesNothingBehind(): void
     {
-        $this->store->failOn = 'addProduct';
+        $this->store->failAt = ['addProduct' => 1];
         $msg = $this->build();
         $this->assertSame('danger', $msg[0]['level']);
         $this->assertStringContainsString('was not created', $msg[0]['text']);
-        $this->assertNull($this->store->mapping('vps-nvme-4'), 'the claim is released');
+        $this->assertNull($this->store->mapping(1, 'vps-nvme-4'), 'the claim is released');
         $this->assertSame('success', $this->build()[0]['level']);
         $this->assertCount(1, $this->store->products);
     }
 
     public function testAFailureAfterTheProductIsFinishedByRunningAgain(): void
     {
-        $this->store->failOn = 'setProductPricing';
+        $this->store->failAt = ['setProductPricing' => 1];
         $msg = $this->build();
         $this->assertStringContainsString('Run Create again to finish it', $msg[0]['text']);
         $this->assertCount(1, $this->store->products);
         $pid = array_key_first($this->store->products);
         $this->assertTrue($this->store->products[$pid]['hidden'], 'a half-made product is never on the order form');
-        $this->assertFalse($this->store->mapping('vps-nvme-4')['complete']);
+        $this->assertFalse($this->store->orderable($pid), 'nor can it be ordered by its link');
+        $this->assertFalse($this->store->mapping(1, 'vps-nvme-4')['complete']);
 
         // Run again without "update prices": the product is still finished in full.
         $retry = $this->build();
@@ -194,7 +196,7 @@ final class BuilderTest extends TestCase
         $this->assertNull($this->store->productPricing($pid, 2)[1], 'other currencies are off');
         $this->assertCount(2, $this->store->optionEntries($pid, 'Plan'));
         $this->assertFalse($this->store->products[$pid]['hidden'], 'shown once complete');
-        $this->assertTrue($this->store->mapping('vps-nvme-4')['complete']);
+        $this->assertTrue($this->store->mapping(1, 'vps-nvme-4')['complete']);
     }
 
     public function testAProductIsShownOnlyOnceCompleteAndNeverUnhiddenByAnUpdate(): void

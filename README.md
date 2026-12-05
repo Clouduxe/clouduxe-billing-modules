@@ -4,13 +4,16 @@ Provisioning modules that let you sell Clouduxe VPS, Dedicated servers and DDoS-
 from the billing panel you already run. Each module orders, suspends, terminates, upgrades and powers servers through
 the Clouduxe API, and shows your customers their server's details in your panel's client area.
 
-| Panel | Folder | Status |
-|---|---|---|
-| WHMCS | [`whmcs/`](whmcs/README.md) | Preview |
-| Blesta | [`blesta/`](blesta/README.md) | Preview |
-| Paymenter | [`paymenter/`](paymenter/README.md) | Preview |
-| Clientexec | [`clientexec/`](clientexec/README.md) | Preview |
-| HostBill | [`hostbill/`](hostbill/README.md) | Preview (VPS and Dedicated only) |
+To install a module, use its own repository in the table below: each one is ready to drop into your panel, with
+everything it needs inside. This repository is where the modules are built and tested.
+
+| Panel | Install from | Source here | Status |
+|---|---|---|---|
+| WHMCS | [Clouduxe/clouduxe-whmcs](https://github.com/Clouduxe/clouduxe-whmcs) | [`whmcs/`](whmcs/README.md) | Preview |
+| Blesta | [Clouduxe/clouduxe-blesta](https://github.com/Clouduxe/clouduxe-blesta) | [`blesta/`](blesta/README.md) | Preview |
+| Paymenter | [Clouduxe/clouduxe-paymenter](https://github.com/Clouduxe/clouduxe-paymenter) | [`paymenter/`](paymenter/README.md) | Preview |
+| Clientexec | [Clouduxe/clouduxe-clientexec](https://github.com/Clouduxe/clouduxe-clientexec) | [`clientexec/`](clientexec/README.md) | Preview |
+| HostBill | [Clouduxe/clouduxe-hostbill](https://github.com/Clouduxe/clouduxe-hostbill) | [`hostbill/`](hostbill/README.md) | Preview (VPS and Dedicated only) |
 
 **Preview:** the Clouduxe public API is not open yet, so the modules cannot connect until it opens. Ordering, plan
 changes and termination start working when the API opens them.

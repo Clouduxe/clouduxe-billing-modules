@@ -33,7 +33,8 @@ answer that there is nothing to do.
 ## Install
 
 1. Download `clouduxe-whmcs.zip` and unzip it into your WHMCS root folder. It adds `modules/servers/clouduxe/`,
-   including `hooks.php` (the upgrade check and the delete hooks), which WHMCS loads from the module's folder.
+   including `hooks.php` (the upgrade check and the delete hooks), which WHMCS loads from the module's folder, and
+   `modules/addons/clouduxe/`, the Clouduxe admin page. Keep both folders: the admin page uses the module's files.
 2. Nothing else to install: the module carries everything it needs. On first use it creates two small tables,
    `mod_clouduxe_services` and `mod_clouduxe_settings`.
 
@@ -70,7 +71,44 @@ In WHMCS, open System Settings, Servers, Add New Server:
 
 Click **Test Connection**. It checks the token and names any missing scope. Then put the server in a server group.
 
-## Set up a product
+## Set up with the Clouduxe admin page
+
+The quickest way to sell Clouduxe. It makes the same products the manual steps below make by hand.
+
+1. Open System Settings, Addon Modules, find **Clouduxe**, click **Activate**, then **Configure** and tick the admin
+   roles that may use it. Activating creates two more tables, `mod_clouduxe_catalog` and `mod_clouduxe_cache`.
+2. Open Addons, **Clouduxe**. The page uses the token of the server you added above (pick the server if you have more
+   than one) and shows whether it is connected, your Clouduxe billing currency and, if the token may read it, your
+   wallet credit.
+3. The catalog lists every plan by type and size, with regions side by side: what Clouduxe charges you for each
+   billing cycle, in your billing currency, excluding tax. Sold-out plans are marked.
+4. Tick the sizes (or single regions) to sell and click **Choose what to sell**. Pick the product group, the regions,
+   the operating systems, the billing cycles and your pricing: a markup percent, a fixed amount a month on top of
+   cost, or your own typed prices, with optional rounding up to .00 or .99.
+5. **Preview prices** shows your cost, your price and your margin for every region and cycle. A price below cost is
+   refused unless you tick "Allow prices below cost". Click **Create these products**.
+
+Each size becomes one product (type Server, or Other for a proxy) with module Clouduxe, your server group, the
+billing cycle "Match the service's billing cycle", automatic setup on first payment, and configurable options named
+**Plan** (one entry per region) and **Operating System**. The product's price is the cheapest region's; a dearer
+region adds its difference on its Plan entry, so your customer pays that region's price. Running it again for the same
+size never makes a second product: it adds missing regions and systems, and changes prices only if you tick "Update
+prices on products that already exist".
+
+Prices go in the WHMCS currency you pick. Your other WHMCS currencies get the new products switched off (WHMCS's -1.00)
+until you set their prices on the product's Pricing tab. If the currency you pick is not your Clouduxe billing
+currency, nothing is converted for you: you type the prices, and your WHMCS exchange rates are shown only as a
+suggestion of your cost in that currency.
+
+**Sync** compares each product's live WHMCS prices with today's Clouduxe cost and stock: the margin of every region
+and cycle, products now below cost in red, and sold-out plans. It never changes a price by itself. Tick products and
+use **Apply my markup again** (new prices from today's costs and the product's own markup) or **Hide sold-out plans**
+(hides the region's Plan entry, or the whole product when every plan is sold out). Both show a preview first. WHMCS's
+daily cron runs the same check and writes one line to the activity log when something needs you.
+
+## Set up a product by hand
+
+The alternative to the admin page, or to fine-tune a product it made.
 
 1. Create a product of type **Server** (or Other), and on its Module Settings tab pick **Clouduxe** and the server
    group.
@@ -175,5 +213,7 @@ Common ones:
 
 ## Uninstall
 
-Remove `modules/servers/clouduxe/`. The two `mod_clouduxe_*` tables hold only the links between WHMCS services and
-Clouduxe services; drop them if you no longer need them. Your Clouduxe servers keep running until you terminate them.
+Deactivate the Clouduxe addon, then remove `modules/addons/clouduxe/` and `modules/servers/clouduxe/`. The
+`mod_clouduxe_*` tables hold only the links between WHMCS services and Clouduxe services, and which products the admin
+page made; deactivating keeps them, so drop them yourself if you no longer need them. Your Clouduxe servers keep running
+until you terminate them.

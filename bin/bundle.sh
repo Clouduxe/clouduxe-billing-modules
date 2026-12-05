@@ -90,6 +90,14 @@ for panel in "${panels[@]}"; do
     cp -R "$sdk/src/." "$lib/sdk/"
     [ -f "$sdk/LICENSE" ] && cp "$sdk/LICENSE" "$lib/sdk/LICENSE"
     strip_tracker_ids "$lib/sdk"
+    if [ "$panel" = whmcs ]; then
+        # The Clouduxe admin page (modules/addons/clouduxe) ships in the same zip and loads the core and the SDK through
+        # the provisioning module's bootstrap, so there is one lib/ copy for both.
+        if [ ! -f "$out/modules/addons/clouduxe/clouduxe.php" ] || [ ! -f "$out/modules/servers/clouduxe/bootstrap.php" ]; then
+            echo "The WHMCS admin page or the module it loads from is missing in $out: the bundle is not built." >&2
+            exit 1
+        fi
+    fi
     if [ "$panel" = clientexec ]; then
         # Clientexec asks for an empty index.html in every folder of a plugin, against directory listing.
         find "$lib" -type d -exec touch {}/index.html \;

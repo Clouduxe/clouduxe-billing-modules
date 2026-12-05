@@ -188,7 +188,7 @@ final class AdminPage
         $prepared = $builder->prepare($s, $catalog);
         $previewed = is_string($post['cx_fingerprint'] ?? null) ? $post['cx_fingerprint'] : '';
         if (!hash_equals($prepared['fingerprint'], $previewed)) {
-            return View::messages([['level' => 'warning', 'text' => 'Your Clouduxe costs or your WHMCS rates changed since the preview, so nothing was created. Check the new prices below and confirm again.']])
+            return View::messages([['level' => 'warning', 'text' => 'Your Clouduxe costs, your WHMCS prices or rates, or the products themselves changed since the preview (a second click on Create does this too), so nothing was created. Check the preview below and confirm again if it is still what you want.']])
                 . $view->preview($serverId, $prepared, $s, Builder::ready($prepared));
         }
         if (!Builder::ready($prepared)) {

@@ -27,6 +27,12 @@ interface Gateway
     /** One plan with its orderForm (GET /plans/{planId}). */
     public function getPlan(string $planId): array;
 
+    /** The account the token belongs to (GET /account): its billing currency and whether API ordering is on. */
+    public function getAccount(): array;
+
+    /** The wallet credit (GET /wallet): one balance per currency. */
+    public function getWallet(): array;
+
     /**
      * Services carrying this reference (GET /services?reference=), every page, newest first.
      *

@@ -68,6 +68,28 @@ final class SdkGatewayTest extends TestCase
         }
     }
 
+    public function testAccountAndWalletAreRead(): void
+    {
+        $t = new RecordingTransport([
+            RecordingTransport::json(200, ['object' => 'account', 'id' => 'acc_1', 'displayName' => 'Acme', 'status' => 'active', 'company' => null, 'billingCountry' => 'IN', 'billingCurrency' => 'INR', 'billingCurrencyUnknownReason' => null, 'apiOrdering' => true, 'serviceEmailsForApiOrders' => true, 'livemode' => true]),
+            RecordingTransport::json(200, ['object' => 'wallet', 'balances' => [['amount' => 250000, 'currency' => 'INR']], 'topUpCurrency' => 'INR', 'livemode' => true]),
+            RecordingTransport::error(403, 'permission_error', 'scope_missing'),
+        ]);
+        $g = $this->gateway($t);
+        $this->assertSame('INR', $g->getAccount()['billingCurrency']);
+        $this->assertSame(250000, $g->getWallet()['balances'][0]['amount']);
+        $this->assertSame('https://api.clouduxe.com/v1/account', $t->requests[0]->url);
+        $this->assertSame('https://api.clouduxe.com/v1/wallet', $t->requests[1]->url);
+        $this->assertSame('GET', $t->requests[1]->method);
+        try {
+            $g->getWallet();
+            $this->fail('expected a failure');
+        } catch (ApiFailure $f) {
+            $this->assertSame('scope_missing', $f->errorCode);
+            $this->assertSame('getWallet', $f->operation);
+        }
+    }
+
     public function testNoAnswerIsAConnectionFailure(): void
     {
         $t = new RecordingTransport([new TransportFailure('timed out', true)]);

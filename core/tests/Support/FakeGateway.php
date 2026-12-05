@@ -77,6 +77,16 @@ final class FakeGateway implements Gateway
         return $this->answer('getPlan', [$planId]);
     }
 
+    public function getAccount(): array
+    {
+        return $this->answer('getAccount', []);
+    }
+
+    public function getWallet(): array
+    {
+        return $this->answer('getWallet', []);
+    }
+
     public function listServicesByReference(string $reference): array
     {
         return $this->answer('listServicesByReference', [$reference]);

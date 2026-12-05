@@ -52,6 +52,18 @@ final class DeadlineGateway implements Gateway
         return $this->inner->getPlan($planId);
     }
 
+    public function getAccount(): array
+    {
+        $this->check('getAccount');
+        return $this->inner->getAccount();
+    }
+
+    public function getWallet(): array
+    {
+        $this->check('getWallet');
+        return $this->inner->getWallet();
+    }
+
     public function listServicesByReference(string $reference): array
     {
         $this->check('listServicesByReference');

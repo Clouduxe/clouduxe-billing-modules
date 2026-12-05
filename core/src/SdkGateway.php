@@ -85,6 +85,16 @@ final class SdkGateway implements Gateway
         return $this->call('getPlan', fn () => $this->cx->plans->get($planId));
     }
 
+    public function getAccount(): array
+    {
+        return $this->call('getAccount', fn () => $this->cx->account->get());
+    }
+
+    public function getWallet(): array
+    {
+        return $this->call('getWallet', fn () => $this->cx->wallet->get());
+    }
+
     public function listServicesByReference(string $reference): array
     {
         return $this->call('listServicesByReference', fn () => $this->cx->services->list(['reference' => $reference, 'limit' => 100]), true);

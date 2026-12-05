@@ -167,7 +167,11 @@ final class ServiceView
     {
         $f = ['Clouduxe status' => $this->status . ($this->suspensionReason !== null ? ' (' . $this->suspensionReason . ')' : '')];
         if ($this->panelSuspended) {
-            $f['Panel suspension'] = $this->hasServer ? 'Suspended in your panel: powered off, and power buttons are blocked' : 'Suspended in your panel. A proxy has no power state, so it keeps protecting traffic until it is terminated';
+            $f['Panel suspension'] = match (true) {
+                !$this->hasServer => 'Suspended in your panel. A proxy has no power state, so it keeps protecting traffic until it is terminated',
+                $this->suspendUnconfirmed() => 'Suspended in your panel, but the server is not confirmed stopped: run Suspend again, or power it off. Your customer\'s power buttons are hidden',
+                default => 'Suspended in your panel: powered off, and your customer\'s power buttons are hidden',
+            };
         }
         $f['Clouduxe service id'] = $this->serviceId ?? 'not created yet';
         if ($this->orderId !== null) {

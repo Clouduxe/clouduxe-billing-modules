@@ -532,6 +532,12 @@ final class SafetyTest extends TestCase
         $this->assertFalse($proxy->suspendUnconfirmed(), 'a proxy has no power state');
         $heldByClouduxe = ServiceView::fromService(Fixtures::service(['status' => 'suspended']), $link);
         $this->assertFalse($heldByClouduxe->suspendUnconfirmed());
+
+        // The admin view says which: an unconfirmed suspension never claims the server is off.
+        $this->assertStringContainsString('not confirmed stopped', $running->adminFields()['Panel suspension']);
+        $this->assertStringNotContainsString('powered off,', $running->adminFields()['Panel suspension']);
+        $this->assertStringContainsString('powered off', $stopped->adminFields()['Panel suspension']);
+        $this->assertStringNotContainsString('not confirmed', $stopped->adminFields()['Panel suspension']);
     }
 
     public function testPlanTypeIsReadFromThePlanAndNullWhenMissing(): void

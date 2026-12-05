@@ -1,0 +1,29 @@
+{
+    "name": "clouduxe/paymenter-extension-dev",
+    "description": "Development and tests for the Clouduxe Paymenter extension. Hosts install the bundled folder instead.",
+    "type": "project",
+    "license": "MIT",
+    "require": {
+        "php": ">=8.3",
+        "clouduxe/billing-modules-core": "*"
+    },
+    "require-dev": {
+        "phpunit/phpunit": "^10.5 || ^11.0"
+    },
+    "repositories": [
+        {"type": "path", "url": "../core", "options": {"symlink": true}}
+    ],
+    "autoload": {
+        "psr-4": {
+            "Clouduxe\\BillingModules\\Paymenter\\": "extensions/Servers/Clouduxe/src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Clouduxe\\BillingModules\\Paymenter\\Tests\\": "tests/",
+            "Clouduxe\\BillingModules\\Core\\Tests\\": "../core/tests/"
+        }
+    },
+    "minimum-stability": "dev",
+    "prefer-stable": true
+}

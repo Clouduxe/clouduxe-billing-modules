@@ -8,7 +8,7 @@ the Clouduxe API, and shows your customers their server's details in your panel'
 |---|---|---|
 | WHMCS | [`whmcs/`](whmcs/README.md) | Ready |
 | Blesta | [`blesta/`](blesta/README.md) | Ready |
-| Paymenter | `paymenter/` | In progress |
+| Paymenter | [`paymenter/`](paymenter/README.md) | Ready |
 
 ## Layout
 
@@ -35,7 +35,8 @@ Then:
 cd core && composer install && vendor/bin/phpunit
 cd whmcs && composer install && vendor/bin/phpunit
 cd blesta && composer install && vendor/bin/phpunit
-bin/bundle.sh /path/to/clouduxe-php whmcs blesta
+cd paymenter && composer install && vendor/bin/phpunit
+bin/bundle.sh /path/to/clouduxe-php
 ```
 
 ## Security

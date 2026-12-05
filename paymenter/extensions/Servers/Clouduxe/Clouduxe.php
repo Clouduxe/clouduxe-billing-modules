@@ -218,10 +218,20 @@ class Clouduxe extends Server
         return [];
     }
 
+    /**
+     * Paymenter marks the service Suspended before this job runs and runs it once, so a failure here must say plainly
+     * that the server may still be running: the message shows under Failed jobs and in the application log.
+     */
     public function suspendServer(Service $service, $settings, $properties)
     {
-        $this->run('suspend', $service, static fn (Provisioner $p): Outcome => $p->suspend((int) $service->id, (int) $service->user_id));
+        try {
+            $this->run('suspend', $service, static fn (Provisioner $p): Outcome => $p->suspend((int) $service->id, (int) $service->user_id));
+        } catch (Exception $e) {
+            throw new Exception(self::SUSPEND_FAILED . $e->getMessage(), 0, $e);
+        }
     }
+
+    public const SUSPEND_FAILED = 'Clouduxe: Paymenter shows this service as Suspended, but the server may still be running. Run Suspend server again once the cause is fixed. ';
 
     public function unsuspendServer(Service $service, $settings, $properties)
     {

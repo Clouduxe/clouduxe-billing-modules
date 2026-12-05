@@ -11,7 +11,7 @@ shows your customer its address, status and power buttons on the service page.
 | In Paymenter | On Clouduxe |
 |---|---|
 | Create server (after payment, or "Trigger Extension Action") | Orders the product's plan, paid from wallet credit. A retried create never orders twice. |
-| Suspend server | Marks the server suspended, powers it off and waits for the power-off to finish. If it fails or is still running, the job fails, so you can run it again. Hides your customer's power buttons. |
+| Suspend server | Marks the server suspended, powers it off and waits for the power-off to finish. If it fails or is still running, the job fails (see "Check Failed jobs after a suspension"). Hides your customer's power buttons. |
 | Unsuspend server | Clears the mark and boots the server. |
 | Terminate server | Terminates the service at once. The current period is not refunded; the server and its data are deleted. |
 | Upgrade server | Changes to the new product's plan. The charge for the rest of the period is paid from wallet credit. |
@@ -132,6 +132,10 @@ Paymenter runs at another address, every change on Clouduxe pauses with a messag
 - **Suspension is yours.** Clouduxe has no suspension you can set, so a Paymenter suspension powers the server off and
   hides your customer's buttons. If Clouduxe suspends a service itself (an overdue invoice on your Clouduxe account),
   Unsuspend says so: pay the Clouduxe invoice first.
+- **Check Failed jobs after a suspension.** Paymenter marks a service Suspended before its suspend job runs, and runs
+  that job once. If the power-off fails or is still running, the job fails with a message that starts "Clouduxe:
+  Paymenter shows this service as Suspended, but", and the server may still be running. Fix the cause and run Suspend
+  server again. The failure is also written to the application log.
 - **Upgrades only.** Clouduxe offers moves to a bigger plan through the API. Paymenter switches the product before
   the extension hears of an upgrade, so a downgrade fails afterwards with a message that the server stays on its plan:
   move the service back to its old product so Paymenter and Clouduxe agree, and ask Clouduxe support for the

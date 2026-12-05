@@ -86,8 +86,24 @@ final class ValuesTest extends TestCase
         $this->assertSame(6, BillingCycle::resolve('', 'Semi-Annually'));
         $this->assertSame(36, BillingCycle::resolve('match', 'Triennially'));
         $this->assertSame(12, BillingCycle::resolve('12', 'Monthly'));
+        $this->assertSame(24, BillingCycle::resolve('match', null, BillingCycle::fromUnit(2, 'year')));
         $this->expectException(ModuleException::class);
         BillingCycle::resolve('match', 'One Time');
+    }
+
+    public function testCyclesFromCountAndUnit(): void
+    {
+        $this->assertSame(1, BillingCycle::fromUnit(1, 'month'));
+        $this->assertSame(3, BillingCycle::fromUnit('3', 'Months'));
+        $this->assertSame(12, BillingCycle::fromUnit(1, 'year'));
+        $this->assertSame(36, BillingCycle::fromUnit(3, 'years'));
+        $this->assertSame(6, BillingCycle::fromUnit(6, 'month'));
+        $this->assertNull(BillingCycle::fromUnit(2, 'month'), 'Clouduxe has no 2-month cycle');
+        $this->assertNull(BillingCycle::fromUnit(1, 'week'));
+        $this->assertNull(BillingCycle::fromUnit(30, 'day'));
+        $this->assertNull(BillingCycle::fromUnit(1, 'onetime'));
+        $this->assertNull(BillingCycle::fromUnit(0, 'month'));
+        $this->assertNull(BillingCycle::fromUnit(null, 'month'));
     }
 
     public function testOrderItemCarriesReferenceAndMetadata(): void

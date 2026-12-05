@@ -27,8 +27,10 @@ that there is nothing to do.
 ## Requirements
 
 - HostBill on PHP 8.2 or later, with the curl, json and PDO MySQL extensions.
-- HostBill must hand the module its account id and its database connection, as current HostBill versions do for
-  hosting modules. If either is missing, every call fails with a message that says so, before anything is sent.
+- HostBill must hand the module the account's id (`$this->account_details['id']`) and a PDO database connection
+  (`$this->db`). Third-party HostBill modules use both, but HostBill's own public samples show neither (see
+  "Sources"), so the module refuses every call, before anything is sent, when either is missing.
+- HostBill on one host at a fixed path (see "What it can't do").
 - A Clouduxe account with wallet credit in its billing currency, and ordering through the API switched on (Clouduxe
   panel, API settings).
 
@@ -91,8 +93,8 @@ every change on Clouduxe pauses with a message that names the new place.
 - On a copy: do not confirm. Change the app's token to a sandbox token (`cxk_test_`) instead.
 - If you really moved HostBill: enter the place the message names in the **Confirm panel moved** option of any
   Clouduxe product, and save. The next change records it and runs.
-- A host whose name changes on every deploy (some containers) pauses after each deploy until you confirm. Give it a
-  fixed host name.
+- A host whose name changes on every deploy (some containers), or a deploy that puts HostBill in a new folder each
+  release, pauses after each deploy until you confirm. Give it a fixed host name and path.
 
 ## How things behave
 
@@ -135,6 +137,10 @@ to do them safely:
   choice your customer makes is not guessed at: one product per plan, region and image.
 - **No "match the billing cycle" option.** The samples hand a module no billing cycle, so the Clouduxe cycle is a fixed
   product option.
+- **One host at a fixed path only.** The samples give a module no address of its HostBill, so the copy check uses the
+  host name and the module's folder. HostBill on several web nodes, or with its cron on another host, runs changes
+  only on the host that recorded first and pauses on the others; "Confirm panel moved" holds one place, so confirming
+  one host only moves the pause to the other. Releases deployed to a new folder each time pause after every deploy.
 
 ## Test it
 

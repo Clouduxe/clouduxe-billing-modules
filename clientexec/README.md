@@ -11,7 +11,7 @@ and shows your customer its address, status and power buttons on a Server tab of
 | In Clientexec | On Clouduxe |
 |---|---|
 | Create (activation, or the Create action) | Orders the package's plan, paid from wallet credit. A retried create never orders twice. |
-| Suspend | Marks the server suspended, powers it off and waits for the power-off to finish. If it fails or is still running, the action fails and Clientexec keeps the package as it was. Hides your customer's buttons. |
+| Suspend | Marks the server suspended, powers it off and waits for the power-off to finish. If it fails or is still running, the action fails with the reason: check the package's status in Clientexec, and run Suspend again once the cause is fixed. Hides your customer's buttons. |
 | UnSuspend | Clears the mark and boots the server. |
 | Delete | Terminates the service at once. The current period is not refunded; the server and its data are deleted. |
 | Package change (upgrade) | Changes to the new package's plan. The charge for the rest of the period is paid from wallet credit. |

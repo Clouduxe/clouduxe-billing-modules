@@ -164,7 +164,10 @@ final class ModuleTest extends TestCase
         $log = $this->panel->logs[0];
         $this->assertSame('CreateAccount', $log['action']);
         $this->assertSame([self::TOKEN], $log['secrets']);
-        $dump = (string) json_encode($this->panel->logs);
+        // `secrets` is the list handed to WHMCS's logModuleCall for masking, so it holds the token by design; check
+        // only what is written to the log.
+        $written = array_map(static fn (array $l): array => array_diff_key($l, ['secrets' => true]), $this->panel->logs);
+        $dump = (string) json_encode($written);
         $this->assertStringNotContainsString('secretvalue', $dump);
         $this->assertStringNotContainsString('customer@example.com', $dump);
     }

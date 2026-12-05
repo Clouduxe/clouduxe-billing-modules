@@ -88,20 +88,30 @@ The quickest way to sell Clouduxe. It makes the same products the manual steps b
 5. **Preview prices** shows your cost, your price and your margin for every region and cycle. A price below cost is
    refused unless you tick "Allow prices below cost". Click **Create these products**.
 
-Each size becomes one product (type Server, or Other for a proxy) with module Clouduxe, your server group, the
-billing cycle "Match the service's billing cycle", automatic setup on first payment, and configurable options named
-**Plan** (one entry per region) and **Operating System**. The product's price is the cheapest region's; a dearer
-region adds its difference on its Plan entry, so your customer pays that region's price. Running it again for the same
-size never makes a second product: it adds missing regions and systems, and changes prices only if you tick "Update
-prices on products that already exist".
+Each size becomes one product per Clouduxe server in WHMCS (type Server, or Other for a proxy) with module Clouduxe,
+your server group, the billing cycle "Match the service's billing cycle", automatic setup on first payment, and
+configurable options named **Plan** (one entry per region) and **Operating System**. The product's price is the
+cheapest region's; a dearer region adds its difference on its Plan entry, so your customer pays that region's price.
+
+A new product cannot be ordered until it is fully set up: it stays hidden, retired and out of stock, with every cycle
+off in every currency, until its options and prices are written. If Create stops part way, run it again: it finishes
+the same product and never makes a second one.
+
+Running it again for a size that already has a product adds missing regions and systems. A new region is priced from
+the product's live price on every cycle the product is sold on, so it is never below its own cost; a region with no
+Clouduxe price on one of those cycles is refused. Prices change only if you tick "Update prices on products that
+already exist": then every region on the product is priced again for the ticked cycles, and the other cycles keep their
+prices. The preview shows what your customers will pay.
 
 Prices go in the WHMCS currency you pick. Your other WHMCS currencies get the new products switched off (WHMCS's -1.00)
-until you set their prices on the product's Pricing tab. If the currency you pick is not your Clouduxe billing
-currency, nothing is converted for you: you type the prices, and your WHMCS exchange rates are shown only as a
-suggestion of your cost in that currency.
+until you set their prices on the product's Pricing tab. If you switch another currency on, set each region's extra on
+the Plan option in that currency too. A product stays in the currency it was made in. If the currency you pick is not
+your Clouduxe billing currency, nothing is converted for you: you type the prices, and your WHMCS exchange rates are
+shown only as a suggestion of your cost in that currency. Setup fees you set on a product are kept when prices change.
 
-**Sync** compares each product's live WHMCS prices with today's Clouduxe cost and stock: the margin of every region
-and cycle, products now below cost in red, and sold-out plans. It never changes a price by itself. Tick products and
+**Sync** compares each product's live WHMCS prices, in every currency it is on, with today's Clouduxe cost and stock:
+the margin of every region and cycle, products now below cost in red, and sold-out plans. It never changes a price by
+itself. Tick products and
 use **Apply my markup again** (new prices from today's costs and the product's own markup) or **Hide sold-out plans**
 (hides the region's Plan entry, or the whole product when every plan is sold out). Both show a preview first. WHMCS's
 daily cron runs the same check and writes one line to the activity log when something needs you.

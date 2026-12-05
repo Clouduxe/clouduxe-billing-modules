@@ -8,4 +8,5 @@ composer.lock
 /blesta/components/modules/clouduxe/lib/
 /paymenter/extensions/Servers/Clouduxe/lib/
 /clientexec/plugins/server/clouduxe/lib/
+/hostbill/includes/modules/Hosting/clouduxe/lib/
 .DS_Store

@@ -5,7 +5,7 @@
 #
 # Usage: bin/bundle.sh <sdk-dir> [panel ...]
 #   <sdk-dir>  the Clouduxe PHP SDK (a checkout, or vendor/clouduxe/clouduxe-php); it holds src/Clouduxe.php
-#   panel      whmcs, blesta, paymenter or clientexec; all of them when left out
+#   panel      whmcs, blesta, paymenter, clientexec or hostbill; all of them when left out
 #
 # dist/<panel> must not exist yet: move an old build away first, so no stale file is ever shipped. CX_DIST sets
 # another output folder.
@@ -24,7 +24,7 @@ fi
 shift
 panels=("$@")
 if [ "${#panels[@]}" -eq 0 ]; then
-    panels=(whmcs blesta paymenter clientexec)
+    panels=(whmcs blesta paymenter clientexec hostbill)
 fi
 
 # panel -> the module folder inside the panel's own tree, relative to <panel>/ in this repo
@@ -34,6 +34,7 @@ module_dir() {
         blesta) echo "components/modules/clouduxe" ;;
         paymenter) echo "extensions/Servers/Clouduxe" ;;
         clientexec) echo "plugins/server/clouduxe" ;;
+        hostbill) echo "includes/modules/Hosting/clouduxe" ;;
         *) return 1 ;;
     esac
 }
@@ -45,6 +46,7 @@ top_dir() {
         blesta) echo "components" ;;
         paymenter) echo "extensions" ;;
         clientexec) echo "plugins" ;;
+        hostbill) echo "includes" ;;
         *) return 1 ;;
     esac
 }

@@ -496,4 +496,17 @@ final class SafetyTest extends TestCase
         $api = new FakeGateway(['currentToken' => ['scopes' => ServiceManager::REQUIRED_SCOPES]]);
         $this->assertStringContainsString('account owner', $this->manager($api)->testConnection()->adminMessage);
     }
+
+    public function testPlanTypeIsReadFromThePlanAndNullWhenMissing(): void
+    {
+        $api = new FakeGateway(['getPlan' => fn (string $id): array => match ($id) {
+            'proxy-game' => ['object' => 'plan', 'id' => $id, 'type' => 'proxy'],
+            'odd' => ['object' => 'plan', 'id' => $id, 'type' => ''],
+            default => ['object' => 'plan', 'id' => $id],
+        }]);
+        $m = $this->manager($api);
+        $this->assertSame('proxy', $m->planType('proxy-game'));
+        $this->assertNull($m->planType('odd'));
+        $this->assertNull($m->planType('vps-nvme-4-mumbai'));
+    }
 }

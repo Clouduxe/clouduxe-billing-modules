@@ -503,6 +503,13 @@ final class ServiceManager
         return $out;
     }
 
+    /** The plan's product type (vps, dedicated, proxy), or null when Clouduxe does not say. */
+    public function planType(string $planId): ?string
+    {
+        $plan = $this->read(fn (): array => $this->api->getPlan($planId));
+        return self::str($plan['type'] ?? null);
+    }
+
     /** @return array<string, string> image id => name, the images a new order for this plan may use */
     public function planImages(string $planId): array
     {

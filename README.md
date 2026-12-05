@@ -21,14 +21,21 @@ the Clouduxe API, and shows your customers their server's details in your panel'
 
 PHP 8.2 or later and composer.
 
+The core requires `clouduxe/clouduxe-php` ^1.0. To work against a local checkout of the SDK instead of the published
+package, add it as a path repository with an explicit version, in `core/` and in each panel folder you test (a path
+repository is not inherited from a dependency):
+
+```bash
+composer config repositories.sdk '{"type": "path", "url": "/path/to/clouduxe-php", "options": {"versions": {"clouduxe/clouduxe-php": "1.0.0"}}}'
+```
+
+Then:
+
 ```bash
 cd core && composer install && vendor/bin/phpunit
 cd whmcs && composer install && vendor/bin/phpunit
 bin/bundle.sh /path/to/clouduxe-php whmcs
 ```
-
-The core requires `clouduxe/clouduxe-php`. To work against a local checkout of the SDK, add it as a path repository:
-`composer config repositories.sdk path /path/to/clouduxe-php`.
 
 ## Security
 

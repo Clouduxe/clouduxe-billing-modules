@@ -1,0 +1,10 @@
+/dist/
+vendor/
+composer.lock
+.phpunit.cache/
+.phpunit.result.cache
+# Bundled copies of the core and the SDK, made by bin/bundle.sh
+/whmcs/modules/servers/clouduxe/lib/
+/blesta/components/modules/clouduxe/lib/
+/paymenter/extensions/Servers/Clouduxe/lib/
+.DS_Store

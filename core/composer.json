@@ -1,0 +1,29 @@
+{
+    "name": "clouduxe/billing-modules-core",
+    "description": "The shared core of the Clouduxe provisioning modules for billing panels: ordering, lifecycle, power, usage and error mapping over the Clouduxe API.",
+    "type": "library",
+    "license": "MIT",
+    "require": {
+        "php": ">=8.2",
+        "clouduxe/clouduxe-php": "^1.0"
+    },
+    "require-dev": {
+        "phpunit/phpunit": "^10.5 || ^11.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "Clouduxe\\BillingModules\\Core\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Clouduxe\\BillingModules\\Core\\Tests\\": "tests/"
+        }
+    },
+    "scripts": {
+        "test": "phpunit"
+    },
+    "config": {
+        "sort-packages": true
+    }
+}

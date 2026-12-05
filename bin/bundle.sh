@@ -5,7 +5,7 @@
 #
 # Usage: bin/bundle.sh <sdk-dir> [panel ...]
 #   <sdk-dir>  the Clouduxe PHP SDK (a checkout, or vendor/clouduxe/clouduxe-php); it holds src/Clouduxe.php
-#   panel      whmcs, blesta or paymenter; all of them when left out
+#   panel      whmcs, blesta, paymenter or clientexec; all of them when left out
 #
 # dist/<panel> must not exist yet: move an old build away first, so no stale file is ever shipped. CX_DIST sets
 # another output folder.
@@ -24,7 +24,7 @@ fi
 shift
 panels=("$@")
 if [ "${#panels[@]}" -eq 0 ]; then
-    panels=(whmcs blesta paymenter)
+    panels=(whmcs blesta paymenter clientexec)
 fi
 
 # panel -> the module folder inside the panel's own tree, relative to <panel>/ in this repo
@@ -33,6 +33,7 @@ module_dir() {
         whmcs) echo "modules/servers/clouduxe" ;;
         blesta) echo "components/modules/clouduxe" ;;
         paymenter) echo "extensions/Servers/Clouduxe" ;;
+        clientexec) echo "plugins/server/clouduxe" ;;
         *) return 1 ;;
     esac
 }
@@ -43,6 +44,7 @@ top_dir() {
         whmcs) echo "modules" ;;
         blesta) echo "components" ;;
         paymenter) echo "extensions" ;;
+        clientexec) echo "plugins" ;;
         *) return 1 ;;
     esac
 }
@@ -86,6 +88,10 @@ for panel in "${panels[@]}"; do
     cp -R "$sdk/src/." "$lib/sdk/"
     [ -f "$sdk/LICENSE" ] && cp "$sdk/LICENSE" "$lib/sdk/LICENSE"
     strip_tracker_ids "$lib/sdk"
+    if [ "$panel" = clientexec ]; then
+        # Clientexec asks for an empty index.html in every folder of a plugin, against directory listing.
+        find "$lib" -type d -exec touch {}/index.html \;
+    fi
     # The gate: no tracker id may be left anywhere in what ships.
     if grep -rnE "$tracker_ids" "$out"; then
         echo "Internal tracker ids are left in $out (listed above): the bundle is not built." >&2

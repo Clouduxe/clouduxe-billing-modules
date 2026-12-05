@@ -1,0 +1,83 @@
+<?php
+// The client area's Server tab. $this->cx is an array, which Clientexec does not escape: every value is escaped here.
+$cx = is_array($this->cx) ? $this->cx : [];
+$e = static fn ($v): string => htmlspecialchars((string) $v, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+$packageId = (int) $this->packageId;
+?>
+<div id="cx-server-<?php echo $packageId; ?>" class="clouduxe-server">
+<?php if (empty($cx['ready'])) { ?>
+    <p><?php echo $e($cx['message'] ?? 'Your server is being set up.'); ?></p>
+<?php } else { ?>
+    <table class="table table-sm">
+        <tr><th><?php echo $e($this->user->lang('Status')); ?></th><td><?php echo $e($cx['status'] ?? ''); ?></td></tr>
+        <?php foreach (($cx['fields'] ?? []) as $label => $value) { ?>
+            <tr><th><?php echo $e($label); ?></th><td><?php echo $e($value); ?></td></tr>
+        <?php } ?>
+        <?php if (!empty($cx['usage'])) { ?>
+            <tr><th><?php echo $e($this->user->lang('Traffic this period')); ?></th><td><?php echo $e($cx['usage']['used'] ?? ''); ?> / <?php echo $e($cx['usage']['allowance'] ?? ''); ?></td></tr>
+        <?php } ?>
+    </table>
+    <?php if (!empty($cx['canPower'])) { ?>
+        <p>
+            <button type="button" class="btn btn-secondary mr-2" data-cx-action="restart"><?php echo $e($this->user->lang('Restart')); ?></button>
+            <button type="button" class="btn btn-secondary mr-2" data-cx-action="boot"><?php echo $e($this->user->lang('Boot')); ?></button>
+            <button type="button" class="btn btn-secondary mr-2" data-cx-action="shutdown"><?php echo $e($this->user->lang('Shut down')); ?></button>
+            <button type="button" class="btn btn-secondary mr-2" data-cx-action="poweroff"><?php echo $e($this->user->lang('Power off')); ?></button>
+        </p>
+    <?php } ?>
+    <?php if (!empty($cx['canResetPassword'])) { ?>
+        <p>
+            <button type="button" class="btn btn-secondary" data-cx-action="reset_password"><?php echo $e($this->user->lang('Reset root password')); ?></button>
+            <small class="d-block"><?php echo $e($this->user->lang('The new password is sent by email. It is never shown here.')); ?></small>
+        </p>
+    <?php } ?>
+    <?php if (!empty($cx['canReinstall']) && !empty($cx['images'])) { ?>
+        <div class="form-group">
+            <label for="cx-image-<?php echo $packageId; ?>"><?php echo $e($this->user->lang('Reinstall with')); ?></label>
+            <select id="cx-image-<?php echo $packageId; ?>" class="form-control">
+                <?php foreach ($cx['images'] as $id => $name) { ?>
+                    <option value="<?php echo $e($id); ?>"><?php echo $e($name); ?></option>
+                <?php } ?>
+            </select>
+            <div class="form-check mt-2">
+                <input type="checkbox" class="form-check-input" id="cx-erase-<?php echo $packageId; ?>">
+                <label class="form-check-label" for="cx-erase-<?php echo $packageId; ?>"><?php echo $e($this->user->lang('I understand that a reinstall erases everything on the server.')); ?></label>
+            </div>
+            <button type="button" class="btn btn-danger mt-2" data-cx-action="reinstall" disabled><?php echo $e($this->user->lang('Reinstall')); ?></button>
+        </div>
+    <?php } ?>
+<?php } ?>
+</div>
+<script>
+(function ($) {
+    var packageId = <?php echo $packageId; ?>;
+    var token = <?php echo json_encode((string) $this->cxToken, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?>;
+    var box = $('#cx-server-' + packageId);
+    box.on('change', '#cx-erase-' + packageId, function () {
+        box.find('[data-cx-action="reinstall"]').prop('disabled', !this.checked);
+    });
+    box.on('click', '[data-cx-action]', function (event) {
+        event.preventDefault();
+        var action = $(this).data('cx-action');
+        var form = { cx_token: token, cx_action: action };
+        if (action === 'reinstall') {
+            if (!box.find('#cx-erase-' + packageId).prop('checked')) {
+                return;
+            }
+            form.cx_image = box.find('#cx-image-' + packageId).val();
+        }
+        box.find('[data-cx-action]').prop('disabled', true);
+        $.ajax({
+            type: 'POST',
+            url: 'index.php?fuse=clients&controller=products&action=panelaction',
+            // The routing keys go last, so the form can never override them.
+            data: $.extend({}, form, { id: packageId, panel: 'cxserver', do: 'cxaction' }),
+            dataType: 'json',
+            complete: function (xhr) {
+                box.find('[data-cx-action]').not('[data-cx-action="reinstall"]').prop('disabled', false);
+                clientexec.parseResponse(xhr.responseJSON || { success: false });
+            }
+        });
+    });
+})(jQuery);
+</script>

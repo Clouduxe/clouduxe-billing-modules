@@ -9,6 +9,7 @@ the Clouduxe API, and shows your customers their server's details in your panel'
 | WHMCS | [`whmcs/`](whmcs/README.md) | Preview |
 | Blesta | [`blesta/`](blesta/README.md) | Preview |
 | Paymenter | [`paymenter/`](paymenter/README.md) | Preview |
+| Clientexec | [`clientexec/`](clientexec/README.md) | Preview |
 
 **Preview:** ordering, plan changes and termination start working when the Clouduxe public API opens them.
 
@@ -38,6 +39,7 @@ cd core && composer install && vendor/bin/phpunit
 cd whmcs && composer install && vendor/bin/phpunit
 cd blesta && composer install && vendor/bin/phpunit
 cd paymenter && composer install && vendor/bin/phpunit
+cd clientexec && composer install && vendor/bin/phpunit
 bin/bundle.sh /path/to/clouduxe-php
 ```
 

@@ -7,4 +7,5 @@ composer.lock
 /whmcs/modules/servers/clouduxe/lib/
 /blesta/components/modules/clouduxe/lib/
 /paymenter/extensions/Servers/Clouduxe/lib/
+/clientexec/plugins/server/clouduxe/lib/
 .DS_Store

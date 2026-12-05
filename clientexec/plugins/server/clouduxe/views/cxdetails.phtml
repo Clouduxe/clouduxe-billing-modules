@@ -1,0 +1,22 @@
+<?php
+// The admin's Clouduxe tab. $this->cx is an array, which Clientexec does not escape: every value is escaped here.
+$cx = is_array($this->cx) ? $this->cx : [];
+$e = static fn ($v): string => htmlspecialchars((string) $v, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+?>
+<div class="clouduxe-details">
+<?php if (!empty($cx['message'])) { ?>
+    <p><?php echo $e($cx['message']); ?></p>
+<?php } ?>
+<?php if (!empty($cx['ready'])) { ?>
+    <table class="table table-sm">
+        <tr><th>Status</th><td><?php echo $e($cx['status'] ?? ''); ?></td></tr>
+        <?php foreach (($cx['fields'] ?? []) as $label => $value) { ?>
+            <tr><th><?php echo $e($label); ?></th><td><?php echo $e($value); ?></td></tr>
+        <?php } ?>
+        <?php if (!empty($cx['usage'])) { ?>
+            <tr><th>Traffic this period</th><td><?php echo $e($cx['usage']['used'] ?? ''); ?> / <?php echo $e($cx['usage']['allowance'] ?? ''); ?><?php if (!empty($cx['usage']['periodEnd'])) { ?> (until <?php echo $e($cx['usage']['periodEnd']); ?>)<?php } ?></td></tr>
+        <?php } ?>
+    </table>
+    <p>Power, reinstall, password reset and the other changes run from the package's action list.</p>
+<?php } ?>
+</div>

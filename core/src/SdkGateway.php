@@ -37,9 +37,13 @@ final class SdkGateway implements Gateway
      * Builds the gateway from an API token held in the panel's encrypted settings. The base URL is fixed to the
      * Clouduxe API, so a mistyped server hostname in a panel can never send the token anywhere else.
      *
+     * $limits may lower the per-call limits for a panel that runs a hook under a hard time limit: timeout (seconds per
+     * attempt), maxRetries and maxRetryAfter. Values above the defaults are ignored.
+     *
+     * @param array{timeout?: int, maxRetries?: int, maxRetryAfter?: int} $limits
      * @throws ModuleException when the token is missing or is not a Clouduxe API token
      */
-    public static function connect(#[\SensitiveParameter] string $token, ?Transport $transport = null): self
+    public static function connect(#[\SensitiveParameter] string $token, ?Transport $transport = null, array $limits = []): self
     {
         $token = trim($token);
         if ($token === '') {
@@ -48,7 +52,13 @@ final class SdkGateway implements Gateway
         if (preg_match('/\Acxk_(live|test)_[A-Za-z0-9]+\z/', $token) !== 1) {
             throw ModuleException::configuration('The Clouduxe API token is not valid: it starts with cxk_live_ or cxk_test_. Copy it again from the Clouduxe panel.');
         }
-        $options = ['apiKey' => $token, 'version' => self::API_VERSION] + self::CLIENT_OPTIONS;
+        $client = self::CLIENT_OPTIONS;
+        foreach ($client as $name => $default) {
+            if (isset($limits[$name]) && is_int($limits[$name]) && $limits[$name] >= 0 && $limits[$name] < $default) {
+                $client[$name] = $limits[$name];
+            }
+        }
+        $options = ['apiKey' => $token, 'version' => self::API_VERSION] + $client;
         if ($transport !== null) {
             $options['transport'] = $transport;
         }
@@ -127,8 +137,12 @@ final class SdkGateway implements Gateway
 
     public function reinstall(string $serviceId, array $request, string $idempotencyKey): array
     {
-        // Only imageId and hostname: SSH keys belong to the account owner's own library and are never sent from a panel.
+        // imageId, hostname and the SSH key ids from the product's settings (ids from the account owner's key library).
         $body = ['imageId' => (string) $request['imageId'], 'hostname' => (string) $request['hostname']];
+        $keys = array_values(array_filter((array) ($request['sshKeyIds'] ?? []), 'is_string'));
+        if ($keys !== []) {
+            $body['sshKeyIds'] = $keys;
+        }
         return $this->call('reinstall', fn () => $this->cx->services->reinstall($serviceId, $body, ['idempotencyKey' => $idempotencyKey]));
     }
 

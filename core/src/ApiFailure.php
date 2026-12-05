@@ -19,6 +19,9 @@ final class ApiFailure extends \RuntimeException
     /** The answer could not be read (not JSON, or not the expected shape). */
     public const BAD_ANSWER = 'cx_bad_answer';
 
+    /** Not sent: the panel's time limit for this job was close, so no new call was started (see DeadlineGateway). */
+    public const DEADLINE = 'cx_deadline';
+
     /** The module itself was misused (a bug); never an API answer. */
     public const MODULE = 'cx_module';
 

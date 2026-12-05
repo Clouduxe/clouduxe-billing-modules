@@ -24,6 +24,7 @@ final class MemoryLinkStore implements LinkStore
     public function save(PanelRef $ref, LinkState $state): void
     {
         $this->saves++;
+        $state->absorb($this->load($ref));
         $this->rows[$ref->reference()] = $state->toArray();
     }
 

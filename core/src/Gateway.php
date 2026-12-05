@@ -66,10 +66,10 @@ interface Gateway
     public function power(string $serviceId, string $action, string $idempotencyKey): array;
 
     /**
-     * POST /services/{serviceId}/reinstall. Answers the action. The password the build may set stays in the action's
-     * secret, which the modules never read.
+     * POST /services/{serviceId}/reinstall. Answers the action. The modules always send SSH key ids and only Linux
+     * images, so the build sets no password; any secret an action holds is never read.
      *
-     * @param array{imageId: string, hostname: string} $request
+     * @param array{imageId: string, hostname: string, sshKeyIds?: list<string>} $request
      */
     public function reinstall(string $serviceId, array $request, string $idempotencyKey): array;
 

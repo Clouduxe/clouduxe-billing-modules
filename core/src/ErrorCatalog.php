@@ -25,11 +25,11 @@ final class ErrorCatalog
 
     public const CUSTOMER_SUSPENDED = 'This service is suspended. Please contact support.';
 
-    /** The scope each Gateway operation needs, for a scope_missing answer. */
+    /** The scope each Gateway operation needs, for a scope_missing answer; null for the ones that need none. */
     public const SCOPES = [
-        'currentToken' => 'services:read',
-        'listPlans' => 'orders:read',
-        'getPlan' => 'orders:read',
+        'currentToken' => null,
+        'listPlans' => null,
+        'getPlan' => null,
         'listServicesByReference' => 'services:read',
         'listOrdersByReference' => 'orders:read',
         'getOrder' => 'orders:read',
@@ -78,6 +78,7 @@ final class ErrorCatalog
         // The module's own codes.
         ApiFailure::CONNECTION => ['No answer came from the Clouduxe API, so the outcome is not known. Run it again: it will not run twice.', ModuleException::UNKNOWN, null],
         ApiFailure::NOT_AVAILABLE => ['This action is not open on the Clouduxe API for this module yet. Update the module when Clouduxe announces it.', ModuleException::FINAL, null],
+        ApiFailure::DEADLINE => ['Stopped before your panel\'s time limit for this job, so the outcome is not known. Run it again: it will not run twice.', ModuleException::UNKNOWN, null],
         ApiFailure::BAD_ANSWER => ['The Clouduxe API sent an answer the module could not read. Run it again; if it repeats, contact Clouduxe support.', ModuleException::UNKNOWN, null],
         ApiFailure::MODULE => ['The module sent a value the Clouduxe client refused. Check the product settings.', ModuleException::FINAL, null],
 
@@ -157,7 +158,7 @@ final class ErrorCatalog
 
         // Requests the module built wrongly.
         'parameter_invalid' => ['A value sent to the Clouduxe API is not valid. Check the product settings.', ModuleException::FINAL, null],
-        'parameter_missing' => ['A required value was not sent to the Clouduxe API. Check the product settings.', ModuleException::FINAL, null],
+        'parameter_missing' => ['The request the module sent lacks a value the Clouduxe API requires. If a field is named, check the product setting that fills it; otherwise update the module.', ModuleException::FINAL, null],
         'parameter_unknown' => ['The module sent a field this API version does not take. Update the module.', ModuleException::FINAL, null],
         'version_invalid' => ['The Clouduxe API does not know this module\'s API version. Update the module.', ModuleException::FINAL, null],
     ];
@@ -168,6 +169,10 @@ final class ErrorCatalog
         if ($f->errorCode === 'scope_missing') {
             $scope = self::SCOPES[$f->operation] ?? null;
             $text = 'The Clouduxe API token is missing a scope' . ($scope !== null ? ' (' . $scope . ')' : '') . '. Make a token with the scopes listed in the module\'s README and save it in the server settings.';
+            return self::build($f, $doing, $text, ModuleException::FINAL, null);
+        }
+        if ($f->errorCode === 'parameter_missing' && $f->operation === 'reinstall' && str_starts_with((string) $f->param, 'sshKeyIds')) {
+            $text = 'Clouduxe refuses a reinstall without an SSH key from this token, because the new root password would only be readable through the API, and this module never reads it. Set the SSH key ids from your Clouduxe key library in the product\'s settings, using a token made by the account owner.';
             return self::build($f, $doing, $text, ModuleException::FINAL, null);
         }
         $entry = self::CODES[$f->errorCode] ?? null;

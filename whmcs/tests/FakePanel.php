@@ -48,9 +48,27 @@ final class FakePanel implements Panel
     /** @var array<int, list<int>> client id => that client's services using the module */
     public array $clientServices = [];
 
-    public function clientServiceIds(int $clientId, int $excludeServiceId): array
+    /** @var array<int, list<int>> client id => that client's suspended services using the module */
+    public array $suspendedServices = [];
+
+    public function clientServiceIds(int $clientId, int $excludeServiceId, bool $includeSuspended = false): array
     {
-        return array_values(array_filter($this->clientServices[$clientId] ?? [], static fn (int $id): bool => $id !== $excludeServiceId));
+        $ids = array_merge($this->clientServices[$clientId] ?? [], $includeSuspended ? ($this->suspendedServices[$clientId] ?? []) : []);
+        return array_values(array_filter($ids, static fn (int $id): bool => $id !== $excludeServiceId));
+    }
+
+    public string $secret = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+
+    public string $session = 'sess-abc';
+
+    public function formSecret(): string
+    {
+        return $this->secret;
+    }
+
+    public function sessionId(): string
+    {
+        return $this->session;
     }
 
     public function log(string $action, array $request, string $response, array $secrets): void

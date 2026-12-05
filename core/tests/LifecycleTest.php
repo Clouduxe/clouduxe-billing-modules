@@ -76,7 +76,7 @@ final class LifecycleTest extends TestCase
         $api = $this->gateway(['getService#seq' => [Fixtures::service(), $suspended, Fixtures::service()]]);
         $m = $this->manager($api);
         $m->suspend(Fixtures::ref());
-        $m->unsuspend(Fixtures::ref());
+        $m->unsuspend(Fixtures::ref(), []);
         $m->suspend(Fixtures::ref());
         $keys = $api->keysFor('updateService');
         $this->assertSame([
@@ -102,7 +102,7 @@ final class LifecycleTest extends TestCase
         $api = $this->gateway(['getService' => Fixtures::service(['status' => 'suspended', 'suspensionReason' => 'overdue'])]);
         $this->store->put(Fixtures::ref(), new LinkState(null, Fixtures::SERVICE_ID, null, true));
         try {
-            $this->manager($api)->unsuspend(Fixtures::ref());
+            $this->manager($api)->unsuspend(Fixtures::ref(), []);
             $this->fail('expected a refusal');
         } catch (ModuleException $e) {
             $this->assertStringContainsString('overdue', $e->getMessage());
@@ -195,17 +195,17 @@ final class LifecycleTest extends TestCase
         ]);
         $m = $this->manager($api);
         try {
-            $m->changePlan(Fixtures::ref(), 'vps-nvme-2-mumbai');
+            $m->changePlan(Fixtures::ref(), 'vps-nvme-2-mumbai', []);
             $this->fail('expected a refusal');
         } catch (ModuleException $e) {
             $this->assertSame('plan_change_not_allowed', $e->errorCode);
             $this->assertStringContainsString('vps-nvme-8-mumbai', $e->getMessage());
         }
-        $out = $m->changePlan(Fixtures::ref(), 'vps-nvme-8-mumbai');
+        $out = $m->changePlan(Fixtures::ref(), 'vps-nvme-8-mumbai', []);
         $this->assertSame([Fixtures::SERVICE_ID, 'vps-nvme-8-mumbai', 'cxm1.whmcs.a1b2c3d4.18342.plan-' . substr(hash('sha256', 'vps-nvme-8-mumbai'), 0, 16) . '.g0'], $api->callsTo('changePlan')[0]['args']);
         $this->assertStringContainsString('stays on plan vps-nvme-4-mumbai', $e->getMessage(), 'the refusal says the panel and Clouduxe may now disagree');
         $this->assertStringContainsString('next power cycle', $out->adminMessage);
-        $m->changePlan(Fixtures::ref(), 'vps-nvme-4-mumbai');
+        $m->changePlan(Fixtures::ref(), 'vps-nvme-4-mumbai', []);
         $this->assertCount(1, $api->callsTo('changePlan'), 'the current plan is a no-op');
     }
 

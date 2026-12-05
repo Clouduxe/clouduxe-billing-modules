@@ -30,9 +30,19 @@ final class WhmcsRuntime implements Panel
         return WhmcsStorage::servicesOnServer($serverId);
     }
 
-    public function clientServiceIds(int $clientId, int $excludeServiceId): array
+    public function clientServiceIds(int $clientId, int $excludeServiceId, bool $includeSuspended = false): array
     {
-        return WhmcsStorage::clientServiceIds($clientId, $excludeServiceId);
+        return WhmcsStorage::clientServiceIds($clientId, $excludeServiceId, $includeSuspended);
+    }
+
+    public function formSecret(): string
+    {
+        return WhmcsStorage::formSecret();
+    }
+
+    public function sessionId(): string
+    {
+        return session_status() === PHP_SESSION_ACTIVE ? (string) session_id() : '';
     }
 
     public function log(string $action, array $request, string $response, array $secrets): void

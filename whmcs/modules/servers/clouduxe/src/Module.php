@@ -6,21 +6,24 @@ namespace Clouduxe\BillingModules\Whmcs;
 
 use Clouduxe\BillingModules\Core\BillingCycle;
 use Clouduxe\BillingModules\Core\ErrorCatalog;
+use Clouduxe\BillingModules\Core\FormToken;
 use Clouduxe\BillingModules\Core\Hostname;
 use Clouduxe\BillingModules\Core\ModuleException;
 use Clouduxe\BillingModules\Core\OrderSpec;
 use Clouduxe\BillingModules\Core\Outcome;
+use Clouduxe\BillingModules\Core\PanelAddress;
 use Clouduxe\BillingModules\Core\PanelRef;
 use Clouduxe\BillingModules\Core\Redactor;
 use Clouduxe\BillingModules\Core\SdkGateway;
 use Clouduxe\BillingModules\Core\ServiceManager;
+use Clouduxe\BillingModules\Core\SshKeys;
 use Clouduxe\BillingModules\Core\UsageView;
 
 /**
  * The WHMCS side of the module: turns WHMCS's hook parameters into core calls, and core answers into what WHMCS
  * expects back ("success" or an error string, arrays for the client area and admin tab).
  *
- * Product settings (configoption1..7, in the order clouduxe_ConfigOptions declares them):
+ * Product settings (configoption1..8, in the order clouduxe_ConfigOptions declares them):
  *  1 Plan                 the Clouduxe plan id; it carries the region (vps-nvme-4-mumbai)
  *  2 Operating system     the image id for new servers (ubuntu-24.04)
  *  3 Billing cycle        "match" (the WHMCS service's own cycle) or 1, 3, 6, 12, 24, 36 months
@@ -28,8 +31,11 @@ use Clouduxe\BillingModules\Core\UsageView;
  *  5 Proxy profile        set for a DDoS-protected proxy product (it marks the product as a proxy)
  *  6 Proxy ports          tcp:25565, udp:27015-27030
  *  7 Customer rebuild     lets customers reinstall and reset the password from the client area
+ *  8 SSH key ids          keys from your Clouduxe key library installed for root on reinstall; reinstall is off
+ *                         without them
  *
- * Your customers' choices override settings 1 and 2 through configurable options named "Plan" and "Operating System".
+ * Your customers' choices override settings 1 and 2 through configurable options named "Plan" and "Operating System"
+ * (WHMCS configurable options are dropdowns, radios, yes/no and quantities: values you define, never free text).
  * A proxy's origin comes from custom fields named "Origin IP" and "Origin Port".
  */
 final class Module
@@ -43,6 +49,12 @@ final class Module
     public const OPT_PROFILE = 'configoption5';
     public const OPT_PORTS = 'configoption6';
     public const OPT_CUSTOMER_REBUILD = 'configoption7';
+    public const OPT_SSH_KEYS = 'configoption8';
+
+    /** Your customer's actions from the client area, each a POST form carrying the module's own token. */
+    public const CLIENT_ACTIONS = ['restart', 'boot', 'shutdown', 'poweroff', 'reinstall', 'resetPassword'];
+
+    public const CONFIRM_ADDRESS = 'Run "Confirm panel moved" on any Clouduxe service\'s admin page.';
 
     private const PLAN_OPTION_NAMES = ['plan', 'clouduxe plan'];
     private const IMAGE_OPTION_NAMES = ['operating system', 'os', 'image'];
@@ -55,12 +67,21 @@ final class Module
     ) {
     }
 
-    /** The module for one hook call, from the WHMCS server's settings: the API token is the server's Password field. */
+    /**
+     * The module for one hook call, from the WHMCS server's settings: the API token is the server's Password field.
+     * Changes on Clouduxe are refused while WHMCS runs at another address than the one the module recorded.
+     */
     public static function boot(array $params): self
     {
         $token = (string) ($params['serverpassword'] ?? '');
         $gateway = SdkGateway::connect($token);
-        return new self(new ServiceManager($gateway, new WhmcsStorage()), new WhmcsRuntime(), WhmcsStorage::installId(), $token);
+        $guard = static function (): void {
+            PanelAddress::guard(WhmcsStorage::panelAddress(), WhmcsStorage::systemUrl(), static function (string $a): void {
+                WhmcsStorage::recordPanelAddress($a);
+            }, self::CONFIRM_ADDRESS);
+        };
+        $storage = new WhmcsStorage((int) ($params['serverid'] ?? 0));
+        return new self(new ServiceManager($gateway, $storage, $guard), new WhmcsRuntime(), WhmcsStorage::installId(), $token);
     }
 
     /**
@@ -91,7 +112,7 @@ final class Module
 
     public function create(array $params): string
     {
-        return $this->run('CreateAccount', $params, fn (): Outcome => $this->manager->create($this->ref($params), $this->spec($params)));
+        return $this->run('CreateAccount', $params, fn (): Outcome => $this->manager->create($this->ref($params), fn (): OrderSpec => $this->spec($params)));
     }
 
     public function suspend(array $params): string
@@ -101,7 +122,7 @@ final class Module
 
     public function unsuspend(array $params): string
     {
-        return $this->run('UnsuspendAccount', $params, fn (): Outcome => $this->manager->unsuspend($this->ref($params)));
+        return $this->run('UnsuspendAccount', $params, fn (): Outcome => $this->manager->unsuspend($this->ref($params), $this->ownServices($params)));
     }
 
     public function terminate(array $params): string
@@ -111,29 +132,60 @@ final class Module
 
     public function changePackage(array $params): string
     {
-        return $this->run('ChangePackage', $params, fn (): Outcome => $this->manager->changePlan($this->ref($params), self::planId($params)));
+        return $this->run('ChangePackage', $params, fn (): Outcome => $this->manager->changePlan($this->ref($params), self::planId($params), $this->ownServices($params)));
+    }
+
+    /**
+     * Before WHMCS takes an upgrade or downgrade order for the service (ShoppingCartValidateUpgrade): answers null
+     * when Clouduxe allows the new product's plan, else a message safe to show your customer. WHMCS switches the
+     * product and its price before it calls ChangePackage, so a change Clouduxe refuses is stopped here.
+     */
+    public function upgradeRefusal(array $params, string $newPlanId): ?string
+    {
+        try {
+            $reason = $this->manager->checkPlanChange($this->ref($params), $newPlanId);
+        } catch (ModuleException $e) {
+            $this->log('ShoppingCartValidateUpgrade', $params, $e->getMessage());
+            return 'This change cannot be checked right now. Please try again later or contact support.';
+        }
+        if ($reason === null) {
+            return null;
+        }
+        $this->log('ShoppingCartValidateUpgrade', $params, 'Refused: ' . $reason);
+        return 'This change is not available for your service. Please contact support.';
     }
 
     // ---------------------------------------------------------------------------------------------------------------
     // Custom buttons
 
-    /** An admin button: boot, restart, shutdown, poweroff, reinstall (same OS), resetPassword or refresh. */
+    /**
+     * An admin button: boot, restart, shutdown, poweroff, reinstall (same OS), resetPassword, refresh, or
+     * confirmAddress (this WHMCS moved to a new address and is not a copy).
+     */
     public function adminAction(array $params, string $name): string
     {
         $ref = $this->ref($params);
         return $this->run('admin:' . $name, $params, function () use ($ref, $name, $params): Outcome {
             switch ($name) {
                 case 'reinstall':
+                    $keys = SshKeys::parse((string) ($params[self::OPT_SSH_KEYS] ?? ''));
                     $view = $this->manager->details($ref);
                     $image = $view?->imageId;
                     if ($image === null) {
                         throw ModuleException::refused('The current operating system is not known, so it cannot be reinstalled from here.', ErrorCatalog::CUSTOMER_GENERIC);
                     }
-                    return $this->manager->reinstall($ref, $image, $view->hostname);
+                    return $this->manager->reinstall($ref, $image, $keys, $view->hostname);
                 case 'resetPassword':
                     return $this->manager->resetPassword($ref);
                 case 'refresh':
                     return $this->refresh($params);
+                case 'confirmAddress':
+                    $now = PanelAddress::normalize(WhmcsStorage::systemUrl());
+                    if ($now === '') {
+                        throw ModuleException::refused('WHMCS has no System URL set (General Settings), so there is no address to confirm.', '');
+                    }
+                    WhmcsStorage::recordPanelAddress($now);
+                    return new Outcome('Confirmed: the module now works from ' . $now . '. Never confirm this on a copy of your WHMCS.', '');
                 default:
                     return $this->manager->power($ref, $name);
             }
@@ -141,18 +193,25 @@ final class Module
     }
 
     /**
-     * A customer's action from the client area. Answers "success" or a message safe to show your customer.
-     * Reinstall and password reset run only when the product allows them (setting 7).
+     * A customer's action from the client area. Answers "success" or a message safe to show your customer. Every
+     * action needs the module's own form token from this service's page; reinstall and password reset also need the
+     * product to allow them (setting 7), and reinstall needs SSH keys (setting 8).
      */
-    public function clientAction(array $params, string $name, string $imageId = ''): string
+    public function clientAction(array $params, string $name, mixed $formToken, string $imageId = ''): string
     {
         $ref = $this->ref($params);
-        return $this->run('client:' . $name, $params, function () use ($ref, $name, $params, $imageId): Outcome {
+        return $this->run('client:' . $name, $params, function () use ($ref, $name, $params, $imageId, $formToken): Outcome {
+            if (!in_array($name, self::CLIENT_ACTIONS, true)) {
+                throw ModuleException::refused('Unknown action.', 'This action is not available for your service.');
+            }
+            if (!FormToken::verify($this->panel->formSecret(), $this->panel->sessionId(), $this->formScope($params), $formToken)) {
+                throw ModuleException::refused('Refused a client-area action without a valid form token (a stale page, or a post from another site).', 'Your session has expired. Please reload the page and try again.', 'cx_form_token');
+            }
             if (in_array($name, ['reinstall', 'resetPassword'], true) && !self::customerRebuild($params)) {
                 throw ModuleException::refused('Customer reinstall and password reset are off for this product.', 'This action is not available for your service. Please contact support.');
             }
             return match ($name) {
-                'reinstall' => $this->manager->reinstall($ref, $imageId, null, true),
+                'reinstall' => $this->manager->reinstall($ref, $imageId, SshKeys::parse((string) ($params[self::OPT_SSH_KEYS] ?? '')), null, true),
                 'resetPassword' => $this->manager->resetPassword($ref, true),
                 default => $this->manager->power($ref, $name, true),
             };
@@ -178,13 +237,15 @@ final class Module
                 'statusLabel' => $view->statusLabel(),
                 'fields' => $view->customerFields(),
                 'canPower' => $canAct,
-                'canRebuild' => $canAct && self::customerRebuild($params),
+                'canResetPassword' => $canAct && self::customerRebuild($params),
+                'canReinstall' => $canAct && self::customerRebuild($params) && SshKeys::isSet((string) ($params[self::OPT_SSH_KEYS] ?? '')),
                 'images' => [],
                 'usage' => null,
+                'formToken' => FormToken::make($this->panel->formSecret(), $this->panel->sessionId(), $this->formScope($params)),
             ];
             // The extras are best effort: a failed read leaves them out and keeps the page.
             try {
-                if ($vars['canRebuild']) {
+                if ($vars['canReinstall']) {
                     $vars['images'] = $this->manager->images($ref);
                 }
                 if ($view->hasServer && $view->isActive()) {
@@ -222,6 +283,9 @@ final class Module
             $out = [];
             foreach ($view->adminFields() as $label => $value) {
                 $out[$label] = htmlspecialchars($value, ENT_QUOTES, 'UTF-8');
+            }
+            if (!SshKeys::isSet((string) ($params[self::OPT_SSH_KEYS] ?? ''))) {
+                $out['Reinstall'] = 'Off: set the SSH key ids in the product\'s module settings to allow it.';
             }
             return $out;
         } catch (ModuleException $e) {
@@ -312,13 +376,8 @@ final class Module
             // The origin comes from custom fields the customer fills in, so it is checked to be one of this same
             // client's own active Clouduxe servers in this WHMCS before it is ever sent.
             $custom = is_array($params['customfields'] ?? null) ? $params['customfields'] : [];
-            $clientId = (int) ($params['userid'] ?? 0);
-            $own = [];
-            foreach ($this->panel->clientServiceIds($clientId, (int) $serviceId) as $id) {
-                $own[] = new PanelRef(self::PANEL, $this->installId, $id, $clientId);
-            }
             $origin = $this->manager->ownOrigin(
-                $own,
+                $this->ownServices($params, false),
                 (string) self::field($custom, ['origin ip', 'origin']),
                 (string) self::field($custom, ['origin port']),
             );
@@ -345,6 +404,22 @@ final class Module
         );
     }
 
+    /**
+     * The client's other services in this WHMCS that use this module, as the core checks a proxy origin against:
+     * active ones for a new order, active and suspended ones for a proxy that already exists.
+     *
+     * @return list<PanelRef>
+     */
+    public function ownServices(array $params, bool $includeSuspended = true): array
+    {
+        $clientId = (int) ($params['userid'] ?? 0);
+        $out = [];
+        foreach ($this->panel->clientServiceIds($clientId, (int) ($params['serviceid'] ?? 0), $includeSuspended) as $id) {
+            $out[] = new PanelRef(self::PANEL, $this->installId, $id, $clientId);
+        }
+        return $out;
+    }
+
     /** A configurable option's value by name, without case; WHMCS passes the part before "|" of "value|Display name". */
     private static function configurable(array $params, array $names): ?string
     {
@@ -366,6 +441,11 @@ final class Module
 
     // ---------------------------------------------------------------------------------------------------------------
     // Internals
+
+    private function formScope(array $params): string
+    {
+        return self::PANEL . ':' . (int) ($params['serviceid'] ?? 0);
+    }
 
     private function refresh(array $params): Outcome
     {

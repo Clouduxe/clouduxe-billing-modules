@@ -79,6 +79,11 @@ function clouduxe_ConfigOptions(): array
             'Type' => 'yesno',
             'Description' => 'Let customers reinstall the OS and reset the root password from the client area. A reset password is emailed by Clouduxe to your Clouduxe account\'s owner address, never shown in WHMCS.',
         ],
+        'SSH key ids for reinstall' => [
+            'Type' => 'text',
+            'Size' => '60',
+            'Description' => 'Up to 10 key ids from your Clouduxe SSH key library, separated by commas, installed for root on every reinstall. Reinstall (admin and customer) is off while this is empty: a reinstall without a key sets a password this module never reads. Needs a token made by the account owner.',
+        ],
     ];
 }
 
@@ -161,23 +166,27 @@ function clouduxe_AdminCustomButtonArray(): array
         'Reinstall (same OS)' => 'adminReinstall',
         'Reset root password (emailed to you)' => 'adminResetPassword',
         'Refresh details' => 'adminRefresh',
+        'Confirm panel moved (never on a copy)' => 'adminConfirmAddress',
     ];
 }
 
-function clouduxe_ClientAreaCustomButtonArray(): array
-{
-    return [
-        'Restart' => 'clientRestart',
-        'Boot' => 'clientBoot',
-        'Shut down' => 'clientShutdown',
-        'Power off' => 'clientPoweroff',
-    ];
-}
-
-/** Invoked from the client area template's forms, never shown as buttons on their own. */
+/**
+ * Invoked only from the client area template's POST forms, each carrying the module's own form token. There are no
+ * WHMCS-generated custom buttons: those are plain links that could not carry the token.
+ */
 function clouduxe_ClientAreaAllowedFunctions(): array
 {
-    return ['clientReinstall', 'clientResetPassword'];
+    return ['clientRestart', 'clientBoot', 'clientShutdown', 'clientPoweroff', 'clientReinstall', 'clientResetPassword'];
+}
+
+/** The posted form token, for the module's own check. */
+function clouduxe_postedToken(): ?string
+{
+    if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
+        return null;
+    }
+    $t = $_POST[\Clouduxe\BillingModules\Core\FormToken::FIELD] ?? null;
+    return is_string($t) ? substr($t, 0, 128) : null;
 }
 
 function clouduxe_adminBoot(array $params): string
@@ -215,33 +224,44 @@ function clouduxe_adminRefresh(array $params): string
     return Module::hook($params, static fn (Module $m): string => $m->adminAction($params, 'refresh'));
 }
 
+function clouduxe_adminConfirmAddress(array $params): string
+{
+    return Module::hook($params, static fn (Module $m): string => $m->adminAction($params, 'confirmAddress'));
+}
+
 function clouduxe_clientRestart(array $params): string
 {
-    return Module::hook($params, static fn (Module $m): string => $m->clientAction($params, 'restart'), true);
+    $token = clouduxe_postedToken();
+    return Module::hook($params, static fn (Module $m): string => $m->clientAction($params, 'restart', $token), true);
 }
 
 function clouduxe_clientBoot(array $params): string
 {
-    return Module::hook($params, static fn (Module $m): string => $m->clientAction($params, 'boot'), true);
+    $token = clouduxe_postedToken();
+    return Module::hook($params, static fn (Module $m): string => $m->clientAction($params, 'boot', $token), true);
 }
 
 function clouduxe_clientShutdown(array $params): string
 {
-    return Module::hook($params, static fn (Module $m): string => $m->clientAction($params, 'shutdown'), true);
+    $token = clouduxe_postedToken();
+    return Module::hook($params, static fn (Module $m): string => $m->clientAction($params, 'shutdown', $token), true);
 }
 
 function clouduxe_clientPoweroff(array $params): string
 {
-    return Module::hook($params, static fn (Module $m): string => $m->clientAction($params, 'poweroff'), true);
+    $token = clouduxe_postedToken();
+    return Module::hook($params, static fn (Module $m): string => $m->clientAction($params, 'poweroff', $token), true);
 }
 
 function clouduxe_clientReinstall(array $params): string
 {
+    $token = clouduxe_postedToken();
     $image = isset($_POST['cx_image']) && is_string($_POST['cx_image']) ? substr(trim($_POST['cx_image']), 0, 100) : '';
-    return Module::hook($params, static fn (Module $m): string => $m->clientAction($params, 'reinstall', $image), true);
+    return Module::hook($params, static fn (Module $m): string => $m->clientAction($params, 'reinstall', $token, $image), true);
 }
 
 function clouduxe_clientResetPassword(array $params): string
 {
-    return Module::hook($params, static fn (Module $m): string => $m->clientAction($params, 'resetPassword'), true);
+    $token = clouduxe_postedToken();
+    return Module::hook($params, static fn (Module $m): string => $m->clientAction($params, 'resetPassword', $token), true);
 }

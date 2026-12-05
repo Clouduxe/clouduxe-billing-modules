@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Clouduxe\BillingModules\Whmcs\Tests;
 
 use Clouduxe\BillingModules\Core\ErrorCatalog;
+use Clouduxe\BillingModules\Core\FormToken;
 use Clouduxe\BillingModules\Core\LinkState;
 use Clouduxe\BillingModules\Core\ModuleException;
 use Clouduxe\BillingModules\Core\PanelRef;
@@ -50,6 +51,7 @@ final class ModuleTest extends TestCase
             'configoption5' => '',
             'configoption6' => '',
             'configoption7' => '',
+            'configoption8' => '',
             'configoptions' => [],
             'customfields' => [],
             'clientsdetails' => ['email' => 'customer@example.com'],
@@ -180,13 +182,37 @@ final class ModuleTest extends TestCase
         $this->assertNotSame('success', $answer);
     }
 
+    private const KEY = '0b5e2c4a-8f1d-4e3b-9a6c-7d2f1e0b3c4a';
+
+    /** The module's own form token for service 18342 in the fake panel's session. */
+    private function formToken(): string
+    {
+        return FormToken::make($this->panel->secret, $this->panel->session, 'whmcs:18342');
+    }
+
     public function testCustomerActionsAnswerCustomerSafeText(): void
     {
         $this->linked();
         $api = new FakeGateway(['getService' => $this->service(['status' => 'suspended', 'suspensionReason' => 'overdue'])]);
-        $answer = $this->module($api)->clientAction($this->params(), 'restart');
+        $answer = $this->module($api)->clientAction($this->params(), 'restart', $this->formToken());
         $this->assertSame(ErrorCatalog::CUSTOMER_SUSPENDED, $answer);
         $this->assertStringNotContainsString('overdue', $answer);
+    }
+
+    public function testCustomerActionsNeedTheModulesOwnFormToken(): void
+    {
+        $this->linked();
+        $api = new FakeGateway(['getService' => $this->service(), 'power' => Fixtures::action('restart')]);
+        $m = $this->module($api);
+        foreach ([null, '', 'forged', FormToken::make($this->panel->secret, $this->panel->session, 'whmcs:999')] as $bad) {
+            $this->assertStringContainsString('reload the page', $m->clientAction($this->params(), 'restart', $bad));
+        }
+        $this->panel->session = '';
+        $this->assertStringContainsString('reload the page', $m->clientAction($this->params(), 'restart', $this->formToken()), 'no session, no action');
+        $this->assertSame([], $api->callsTo('power'));
+        $this->panel->session = 'sess-abc';
+        $this->assertSame('success', $m->clientAction($this->params(), 'restart', $this->formToken()));
+        $this->assertCount(1, $api->callsTo('power'));
     }
 
     public function testCustomerRebuildIsOffUnlessTheProductAllowsIt(): void
@@ -194,10 +220,29 @@ final class ModuleTest extends TestCase
         $this->linked();
         $api = new FakeGateway(['getService' => $this->service(), 'resetPasswordByEmail' => Fixtures::action('reset_password')]);
         $m = $this->module($api);
-        $this->assertStringContainsString('not available', $m->clientAction($this->params(), 'resetPassword'));
+        $this->assertStringContainsString('not available', $m->clientAction($this->params(), 'resetPassword', $this->formToken()));
         $this->assertSame([], $api->callsTo('resetPasswordByEmail'));
-        $this->assertSame('success', $m->clientAction($this->params(['configoption7' => 'on']), 'resetPassword'));
+        $this->assertSame('success', $m->clientAction($this->params(['configoption7' => 'on']), 'resetPassword', $this->formToken()));
         $this->assertCount(1, $api->callsTo('resetPasswordByEmail'));
+    }
+
+    public function testReinstallNeedsTheProductsSshKeys(): void
+    {
+        $this->linked();
+        $api = new FakeGateway([
+            'getService' => $this->service(),
+            'listImages' => [['id' => 'ubuntu-24.04', 'name' => 'Ubuntu 24.04', 'family' => 'linux']],
+            'reinstall' => Fixtures::action('reinstall'),
+            'getUsage' => ['inboundBytes' => 0, 'outboundBytes' => 0, 'allowanceBytes' => null],
+        ]);
+        $m = $this->module($api);
+        $this->assertStringContainsString('SSH key', $m->adminAction($this->params(), 'reinstall'));
+        $this->assertStringContainsString('not available', $m->clientAction($this->params(['configoption7' => 'on']), 'reinstall', $this->formToken(), 'ubuntu-24.04'));
+        $this->assertSame([], $api->callsTo('reinstall'));
+        $cx = $m->clientArea($this->params(['configoption7' => 'on']))['vars']['cx'];
+        $this->assertFalse($cx['canReinstall'], 'never offered without keys');
+        $this->assertTrue($cx['canResetPassword']);
+        $this->assertArrayHasKey('Reinstall', $m->adminTabFields($this->params()));
     }
 
     public function testAdminReinstallKeepsTheCurrentImage(): void
@@ -205,11 +250,11 @@ final class ModuleTest extends TestCase
         $this->linked();
         $api = new FakeGateway([
             'getService' => $this->service(),
-            'listImages' => [['id' => 'ubuntu-24.04', 'name' => 'Ubuntu 24.04']],
+            'listImages' => [['id' => 'ubuntu-24.04', 'name' => 'Ubuntu 24.04', 'family' => 'linux']],
             'reinstall' => Fixtures::action('reinstall'),
         ]);
-        $this->assertSame('success', $this->module($api)->adminAction($this->params(), 'reinstall'));
-        $this->assertSame(['imageId' => 'ubuntu-24.04', 'hostname' => 'node1.acme.example'], $api->callsTo('reinstall')[0]['args'][1]);
+        $this->assertSame('success', $this->module($api)->adminAction($this->params(['configoption8' => self::KEY]), 'reinstall'));
+        $this->assertSame(['imageId' => 'ubuntu-24.04', 'hostname' => 'node1.acme.example', 'sshKeyIds' => [self::KEY]], $api->callsTo('reinstall')[0]['args'][1]);
     }
 
     public function testChangePackageUsesTheNewPlan(): void
@@ -222,6 +267,51 @@ final class ModuleTest extends TestCase
         ]);
         $this->assertSame('success', $this->module($api)->changePackage($this->params(['configoption1' => 'vps-nvme-8-mumbai'])));
         $this->assertSame('vps-nvme-8-mumbai', $api->callsTo('changePlan')[0]['args'][1]);
+    }
+
+    public function testAnUpgradeClouduxeWouldRefuseIsStoppedAtTheCart(): void
+    {
+        $this->linked();
+        $api = new FakeGateway(['getService' => $this->service(), 'listPlanOptions' => [['planId' => 'vps-nvme-8-mumbai']]]);
+        $m = $this->module($api);
+        $this->assertNull($m->upgradeRefusal($this->params(), 'vps-nvme-8-mumbai'));
+        $refusal = $m->upgradeRefusal($this->params(), 'vps-nvme-2-mumbai');
+        $this->assertSame('This change is not available for your service. Please contact support.', $refusal);
+        $failing = new FakeGateway(['getService' => FakeGateway::fail('getService', 'unavailable', 503)]);
+        $this->assertNotNull($this->module($failing)->upgradeRefusal($this->params(), 'vps-nvme-8-mumbai'), 'a change that cannot be checked is not let through');
+    }
+
+    /** A proxy (WHMCS 18342, origin recorded at order) whose origin server is WHMCS 500 of the same client. */
+    private function proxyWithOrigin(string $vpsIp, bool $vpsSuspendedInWhmcs = false): FakeGateway
+    {
+        $own = new PanelRef('whmcs', self::INSTALL, 500, 77);
+        $this->store->put($own, new LinkState(null, self::OWN_VPS));
+        $this->store->put($this->ref(), new LinkState(null, Fixtures::SERVICE_ID, null, true, [], null, null, '203.0.113.10', 27015));
+        $this->panel->clientServices = $vpsSuspendedInWhmcs ? [] : [77 => [500]];
+        $this->panel->suspendedServices = $vpsSuspendedInWhmcs ? [77 => [500]] : [];
+        $proxy = $this->service(['type' => 'proxy', 'server' => null, 'planId' => 'proxy-1', 'metadata' => $this->ref()->metadata() + ['panelSuspended' => '1']]);
+        $vps = Fixtures::service(['id' => self::OWN_VPS, 'server' => ['ipv4' => [$vpsIp]] + Fixtures::service()['server']], $own);
+        return new FakeGateway([
+            'getService' => fn (string $id): array => $id === self::OWN_VPS ? $vps : $proxy,
+            'updateService' => $proxy,
+            'listPlanOptions' => [['planId' => 'proxy-2']],
+            'changePlan' => Fixtures::action('plan_change'),
+        ]);
+    }
+
+    public function testUnsuspendAndPlanChangeOfAProxyCheckItsOriginAgainstTheClientsServers(): void
+    {
+        $api = $this->proxyWithOrigin('198.51.100.7');
+        $m = $this->module($api);
+        $this->assertStringContainsString('no longer an address', $m->unsuspend($this->params()));
+        $this->assertStringContainsString('no longer an address', $m->changePackage($this->params(['configoption1' => 'proxy-2'])));
+        $this->assertSame([], $api->callsTo('updateService'));
+        $this->assertSame([], $api->callsTo('changePlan'));
+
+        $ok = $this->proxyWithOrigin('203.0.113.10', true);
+        $m2 = $this->module($ok);
+        $this->assertSame('success', $m2->unsuspend($this->params()), 'a server suspended in WHMCS is still the client\'s own');
+        $this->assertSame('success', $m2->changePackage($this->params(['configoption1' => 'proxy-2'])));
     }
 
     public function testAdminTabEscapesAndSyncsAddresses(): void
@@ -241,7 +331,9 @@ final class ModuleTest extends TestCase
         $this->assertSame('templates/clientarea', $page['templatefile']);
         $cx = $page['vars']['cx'];
         $this->assertTrue($cx['canPower']);
-        $this->assertFalse($cx['canRebuild']);
+        $this->assertFalse($cx['canReinstall']);
+        $this->assertFalse($cx['canResetPassword']);
+        $this->assertSame($this->formToken(), $cx['formToken']);
         $this->assertArrayNotHasKey('Clouduxe service id', $cx['fields']);
         $this->assertSame('1.0 GB', $cx['usage']['used']);
         $this->assertSame('Unmetered', $cx['usage']['allowance']);

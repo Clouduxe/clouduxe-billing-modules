@@ -213,11 +213,11 @@ final class ServiceManager
     }
 
     /**
-     * @param list<PanelRef>|null $ownServices for a proxy, the customer's other services in this panel (active or
-     *                                          suspended): its origin must still be one of their servers. Null skips
-     *                                          that check.
+     * @param list<PanelRef> $ownServices the customer's other services in this panel that use this module, active or
+     *                                    suspended. Required: for a proxy, its origin must still be one of their
+     *                                    servers, and an empty list refuses a proxy that has an origin.
      */
-    public function unsuspend(PanelRef $ref, ?array $ownServices = null): Outcome
+    public function unsuspend(PanelRef $ref, array $ownServices): Outcome
     {
         $found = $this->serviceOrNothing($ref, 'unsuspend');
         if ($found instanceof Outcome) {
@@ -302,9 +302,9 @@ final class ServiceManager
      * Changes the plan, to an upgrade the service offers. A change to the plan already asked for, which is still
      * waiting to apply, is not sent again.
      *
-     * @param list<PanelRef>|null $ownServices see unsuspend()
+     * @param list<PanelRef> $ownServices see unsuspend(); required
      */
-    public function changePlan(PanelRef $ref, string $planId, ?array $ownServices = null): Outcome
+    public function changePlan(PanelRef $ref, string $planId, array $ownServices): Outcome
     {
         $planId = trim($planId);
         [$state, $service] = $this->requireService($ref);
@@ -768,12 +768,22 @@ final class ServiceManager
      * customer's own servers. The API pins a proxy's origin by address, so once that server is gone its address can
      * belong to someone else.
      *
+     * Fails closed: a proxy with a recorded origin is refused when the customer's services are not given.
+     *
      * @param list<PanelRef>|null $ownServices
      */
     private function recheckOrigin(LinkState $state, array $service, ?array $ownServices, string $what): void
     {
-        if ($ownServices === null || $state->originIp === null || is_array($service['server'] ?? null)) {
+        if ($state->originIp === null || is_array($service['server'] ?? null)) {
+            // Not a proxy with a recorded origin: nothing to check.
             return;
+        }
+        if ($ownServices === null) {
+            throw ModuleException::refused(
+                $what . ': this proxy forwards to ' . $state->originIp . ', and the module was not given this customer\'s services to check that address against, so it refuses rather than guess. This is a module fault: report it.',
+                ErrorCatalog::CUSTOMER_GENERIC,
+                'origin_unchecked',
+            );
         }
         try {
             $this->ownOrigin($ownServices, $state->originIp, $state->originPort ?? 1, true);

@@ -97,7 +97,7 @@ final class SafetyTest extends TestCase
         $api = $this->gateway();
         $out = $this->manager($api)->suspend(Fixtures::ref());
         $this->assertStringContainsString('in your panel only', $out->adminMessage);
-        $out = $this->manager($api)->unsuspend(Fixtures::ref());
+        $out = $this->manager($api)->unsuspend(Fixtures::ref(), []);
         $this->assertStringContainsString('in your panel only', $out->adminMessage);
         $this->assertSame([], $api->callsTo('updateService'));
         $this->assertSame([], $api->callsTo('power'));
@@ -248,14 +248,14 @@ final class SafetyTest extends TestCase
             'getAction' => Fixtures::action('plan_change', 'succeeded'),
         ]);
         $m = $this->manager($api);
-        $m->changePlan(Fixtures::ref(), 'vps-nvme-8-mumbai');
-        $out = $m->changePlan(Fixtures::ref(), 'vps-nvme-8-mumbai');
+        $m->changePlan(Fixtures::ref(), 'vps-nvme-8-mumbai', []);
+        $out = $m->changePlan(Fixtures::ref(), 'vps-nvme-8-mumbai', []);
         $this->assertCount(1, $api->callsTo('changePlan'));
         $this->assertStringContainsString('already requested', $out->adminMessage);
 
         // Once the live plan is the new one, the request is cleared.
         $api2 = $this->gateway(['getService' => Fixtures::service(['planId' => 'vps-nvme-8-mumbai'])]);
-        $this->manager($api2)->changePlan(Fixtures::ref(), 'vps-nvme-8-mumbai');
+        $this->manager($api2)->changePlan(Fixtures::ref(), 'vps-nvme-8-mumbai', []);
         $this->assertNull($this->store->load(Fixtures::ref())->planRequested);
     }
 
@@ -268,8 +268,8 @@ final class SafetyTest extends TestCase
             'getAction' => Fixtures::action('plan_change', 'failed'),
         ]);
         $m = $this->manager($api);
-        $m->changePlan(Fixtures::ref(), 'vps-nvme-8-mumbai');
-        $m->changePlan(Fixtures::ref(), 'vps-nvme-8-mumbai');
+        $m->changePlan(Fixtures::ref(), 'vps-nvme-8-mumbai', []);
+        $m->changePlan(Fixtures::ref(), 'vps-nvme-8-mumbai', []);
         $this->assertCount(2, $api->callsTo('changePlan'));
         $keys = $api->keysFor('changePlan');
         $this->assertNotSame($keys[0], $keys[1]);
@@ -280,8 +280,8 @@ final class SafetyTest extends TestCase
         $this->linked();
         $api = $this->gateway(['listPlanOptions' => [['planId' => 'a.b'], ['planId' => 'a-b']], 'changePlan' => Fixtures::action('plan_change')]);
         $m = $this->manager($api);
-        $m->changePlan(Fixtures::ref(), 'a.b');
-        $m->changePlan(Fixtures::ref(), 'a-b');
+        $m->changePlan(Fixtures::ref(), 'a.b', []);
+        $m->changePlan(Fixtures::ref(), 'a-b', []);
         [$k1, $k2] = $api->keysFor('changePlan');
         $this->assertNotSame(substr($k1, 0, -3), substr($k2, 0, -3));
         $this->assertTrue(IdempotencyKey::isValid($k1));
@@ -324,6 +324,44 @@ final class SafetyTest extends TestCase
         $api2 = $this->gateway(['getService' => fn (string $id): array => $id === 'p-1' ? $proxy : $vpsSuspended]);
         $this->manager($api2)->unsuspend($proxyRef, [$vpsRef]);
         $this->assertCount(1, $api2->callsTo('updateService'));
+    }
+
+    public function testTheOriginRecheckFailsClosed(): void
+    {
+        $proxyRef = Fixtures::ref(510);
+        $this->store->put($proxyRef, new LinkState(null, 'p-2', null, false, [], null, null, '203.0.113.10', 27015));
+        $proxy = Fixtures::service(['id' => 'p-2', 'type' => 'proxy', 'server' => null, 'planId' => 'proxy-1'], $proxyRef);
+        $api = $this->gateway(['getService' => $proxy, 'listPlanOptions' => [['planId' => 'proxy-2']], 'changePlan' => Fixtures::action('plan_change')]);
+        $m = $this->manager($api);
+
+        // The customer's services are a required argument: leaving them out fails at the type check.
+        foreach ([fn () => $m->unsuspend($proxyRef), fn () => $m->changePlan($proxyRef, 'proxy-2')] as $call) {
+            try {
+                $call();
+                $this->fail('expected an ArgumentCountError');
+            } catch (\ArgumentCountError) {
+            }
+        }
+
+        // An empty list (no server of this customer holds the origin) refuses.
+        try {
+            $m->changePlan($proxyRef, 'proxy-2', []);
+            $this->fail('expected a refusal');
+        } catch (ModuleException $e) {
+            $this->assertSame('origin_not_yours', $e->errorCode);
+        }
+
+        // And the internal check refuses a null list for a proxy with an origin, never skipping it.
+        $check = new \ReflectionMethod(ServiceManager::class, 'recheckOrigin');
+        try {
+            $check->invoke($m, $this->store->load($proxyRef), $proxy, null, 'Plan not changed');
+            $this->fail('expected a refusal');
+        } catch (ModuleException $e) {
+            $this->assertSame('origin_unchecked', $e->errorCode);
+        }
+        // A server (not a proxy) has nothing to check, with or without the list.
+        $check->invoke($m, new LinkState(null, 'x'), Fixtures::service(), null, 'x');
+        $this->assertSame([], $api->callsTo('changePlan'));
     }
 
     public function testOwnOriginSkipsAServiceOnAnotherClouduxeAccount(): void

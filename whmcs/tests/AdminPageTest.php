@@ -42,7 +42,7 @@ final class AdminPageTest extends TestCase
             self::SECRET,
             self::SESSION,
             $adminId,
-            'addonmodules.php?module=clouduxe',
+            'addonmodules.php?module=clouduxecatalog',
             '',
             function (string $line): void {
                 $this->logged[] = $line;
@@ -148,7 +148,7 @@ final class AdminPageTest extends TestCase
     {
         $page = new AdminPage($this->store, static function (int $id): never {
             throw ModuleException::configuration('The Clouduxe API token is not valid: it starts with cxk_live_ or cxk_test_. Copy it again from the Clouduxe panel.');
-        }, self::SECRET, self::SESSION, 1, 'addonmodules.php?module=clouduxe');
+        }, self::SECRET, self::SESSION, 1, 'addonmodules.php?module=clouduxecatalog');
         $html = $page->handle('GET', [], []);
         $this->assertStringContainsString('not valid', $html);
         $this->assertStringContainsString('Password field', $html);

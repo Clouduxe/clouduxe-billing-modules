@@ -34,7 +34,7 @@ answer that there is nothing to do.
 
 1. Download `clouduxe-whmcs.zip` and unzip it into your WHMCS root folder. It adds `modules/servers/clouduxe/`,
    including `hooks.php` (the upgrade check and the delete hooks), which WHMCS loads from the module's folder, and
-   `modules/addons/clouduxe/`, the Clouduxe admin page. Keep both folders: the admin page uses the module's files.
+   `modules/addons/clouduxecatalog/`, the Clouduxe admin page. Keep both folders: the admin page uses the module's files.
 2. Nothing else to install: the module carries everything it needs. On first use it creates two small tables,
    `mod_clouduxe_services` and `mod_clouduxe_settings`.
 
@@ -213,7 +213,7 @@ Common ones:
 
 ## Uninstall
 
-Deactivate the Clouduxe addon, then remove `modules/addons/clouduxe/` and `modules/servers/clouduxe/`. The
+Deactivate the Clouduxe addon, then remove `modules/addons/clouduxecatalog/` and `modules/servers/clouduxe/`. The
 `mod_clouduxe_*` tables hold only the links between WHMCS services and Clouduxe services, and which products the admin
 page made; deactivating keeps them, so drop them yourself if you no longer need them. Your Clouduxe servers keep running
 until you terminate them.

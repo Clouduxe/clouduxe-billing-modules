@@ -23,7 +23,7 @@ if (!defined('WHMCS')) {
 
 require_once __DIR__ . '/bootstrap.php';
 
-function clouduxe_config(): array
+function clouduxecatalog_config(): array
 {
     return [
         'name' => 'Clouduxe',
@@ -35,7 +35,7 @@ function clouduxe_config(): array
     ];
 }
 
-function clouduxe_activate(): array
+function clouduxecatalog_activate(): array
 {
     if (defined('CLOUDUXE_WHMCS_CATALOG_MISSING_SERVER')) {
         return ['status' => 'error', 'description' => 'The Clouduxe provisioning module (modules/servers/clouduxe) is missing. Upload the whole Clouduxe download, then activate again.'];
@@ -49,12 +49,12 @@ function clouduxe_activate(): array
 }
 
 /** Deactivating keeps the module's tables, so turning it on again still knows which products it made. */
-function clouduxe_deactivate(): array
+function clouduxecatalog_deactivate(): array
 {
     return ['status' => 'success', 'description' => 'Clouduxe is off. Its two tables (mod_clouduxe_catalog, mod_clouduxe_cache) are kept; drop them yourself if you remove the module for good.'];
 }
 
-function clouduxe_output(array $vars): void
+function clouduxecatalog_output(array $vars): void
 {
     if (defined('CLOUDUXE_WHMCS_CATALOG_MISSING_SERVER')) {
         echo '<div class="alert alert-danger">The Clouduxe provisioning module (modules/servers/clouduxe) is missing. Upload the whole Clouduxe download again.</div>';
@@ -78,7 +78,7 @@ function clouduxe_output(array $vars): void
         WhmcsStorage::formSecret(),
         session_status() === PHP_SESSION_ACTIVE ? (string) session_id() : '',
         $adminId,
-        (string) ($vars['modulelink'] ?? 'addonmodules.php?module=clouduxe'),
+        (string) ($vars['modulelink'] ?? 'addonmodules.php?module=clouduxecatalog'),
         $whmcsToken,
         static function (string $line): void {
             if (function_exists('logActivity')) {

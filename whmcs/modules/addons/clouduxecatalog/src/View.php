@@ -72,8 +72,12 @@ final class View
         }
         $h .= '</ul>';
         if (count($servers) > 1) {
-            $h .= '<form method="get" action="addonmodules.php" class="form-inline" style="margin-bottom:15px">';
-            $h .= '<input type="hidden" name="module" value="clouduxe">';
+            // The switch keeps the query of WHMCS's own link to this page (module=...), whatever the folder is named.
+            $path = (string) (parse_url($this->moduleLink, PHP_URL_PATH) ?: 'addonmodules.php');
+            parse_str((string) (parse_url($this->moduleLink, PHP_URL_QUERY) ?? ''), $query);
+            unset($query['server'], $query['action']);
+            $h .= '<form method="get" action="' . self::e($path) . '" class="form-inline" style="margin-bottom:15px">';
+            $h .= self::hidden($query);
             if ($active !== '') {
                 $h .= '<input type="hidden" name="action" value="' . self::e($active) . '">';
             }

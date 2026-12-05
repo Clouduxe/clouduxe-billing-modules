@@ -11,7 +11,7 @@ declare(strict_types=1);
 if (!defined('CLOUDUXE_WHMCS_CATALOG_BOOTSTRAPPED')) {
     $cxServerBootstrap = __DIR__ . '/../../servers/clouduxe/bootstrap.php';
     if (!is_file($cxServerBootstrap)) {
-        // Shown by clouduxe_output() and refused by the hooks: the addon needs the provisioning module next to it.
+        // Shown by clouduxecatalog_output() and refused by the hooks: the addon needs the provisioning module next to it.
         define('CLOUDUXE_WHMCS_CATALOG_MISSING_SERVER', true);
         return;
     }

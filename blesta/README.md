@@ -4,18 +4,24 @@ Sell Clouduxe VPS, Dedicated servers and DDoS-protected proxies to your customer
 is paid and Blesta activates the service, the module orders the server on your Clouduxe account, paid from your
 Clouduxe wallet credit, and shows your customer its address, status and power controls on the service page.
 
+> **Preview:** ordering, plan changes and termination start working when the Clouduxe public API opens them.
+
 ## What it does
 
 | In Blesta | On Clouduxe |
 |---|---|
 | Activate (a paid pending service, or an admin activating one) | Orders the package's plan, paid from wallet credit. A retried activation never orders twice. |
-| Suspend | Powers the server off, marks it suspended and blocks your customer's power, reinstall and password actions. |
+| Suspend | Marks the server suspended, powers it off and waits for the power-off to finish. If it fails or is still running, the suspension fails, so it is tried again. Blocks your customer's power, reinstall and password actions. |
 | Unsuspend | Clears the mark and boots the server. |
 | Cancel | Terminates the service at once. The current period is not refunded; the server and its data are deleted. |
 | Package change (upgrade) | Changes to the new package's plan. The charge for the rest of the period is paid from wallet credit. |
-| Configurable option change | A new value of the option named `plan` changes the plan the same way. |
-| Admin tab "Clouduxe" | Details, traffic this period, and Boot, Restart, Shut down, Power off, Reinstall (same OS), Reset root password, Refresh. |
-| Client tab "Server" | Status, IP addresses, hostname, OS, region, traffic, and Restart, Boot, Shut down, Power off. Optionally reinstall and password reset. |
+| Configurable option change | A changed value of the option named `plan` changes the plan the same way. Any other edit sends nothing. |
+| Admin tab "Clouduxe" | Details, traffic this period, and Boot, Restart, Shut down, Power off, Reinstall (same OS, needs SSH keys), Reset root password, Refresh, Confirm panel moved. |
+| Client tab "Server" | Status, IP addresses, hostname, OS, region, traffic, and Restart, Boot, Shut down, Power off. Optionally reinstall (needs SSH keys) and password reset. |
+
+If Cancel, Suspend or Unsuspend finds no stored link to Clouduxe (an order whose answer was lost), the module first
+looks Clouduxe up for a service made for this Blesta service and acts on it. Only when Clouduxe has nothing does it
+answer that there is nothing to do.
 
 ## Requirements
 
@@ -45,6 +51,9 @@ In the Clouduxe panel, open API tokens and make a token for Blesta with exactly 
 Make the token as the account owner: password resets need an owner's token. If your Blesta server has a fixed IP
 address, add it to the token's IP allowlist. Treat the token like a password.
 
+Do not change the token while orders are being set up: a retried activation under a new token may not find the order
+the old token placed. Wait until every pending order shows its service.
+
 ## Add the token to Blesta
 
 Open Settings, Modules, Installed, Clouduxe, **Add API token**. Give it a name and paste the token. Saving checks the
@@ -63,6 +72,11 @@ a log. To change it later, edit the row: leaving the token field empty keeps the
      1 year, 2 years, 3 years). Pick a fixed length to always order, for example, 1 month.
    - **Hostname domain:** for customers who enter no full hostname. Service 123 becomes `srv123.<this domain>`.
    - **Customer reinstall and password reset:** tick to let customers do these from the Server tab.
+   - **SSH key ids for reinstall:** up to 10 key ids from your Clouduxe SSH key library, separated by commas. Every
+     reinstall puts these keys on the server for root. Reinstall, for you and your customers, stays off while this is
+     empty, because a reinstall without a key sets a new root password that nobody receives. Reinstall offers Linux
+     images only.
+   - **Allowed plans** and **Allowed images:** see below.
 3. Your customer enters a **Hostname** on the order form.
 
 ### Let customers choose the region or OS
@@ -72,6 +86,11 @@ Add configurable options to the package. Blesta passes them to the module by opt
 - `plan`, with one value per region, such as `vps-nvme-4-mumbai` (label Mumbai) and `vps-nvme-4-singapore` (label
   Singapore). It overrides the package's Plan.
 - `os`, such as `ubuntu-24.04` and `debian-12`.
+
+Both must be **Drop-down** or **Radio** options, and every value other than the package's own Plan or Operating system
+must be listed in the package's **Allowed plans** or **Allowed images** (ids separated by commas). The module refuses a
+text or quantity option, and any value not on the list, before anything is ordered, so a customer can never pick a
+plan or image you do not sell.
 
 ### DDoS-protected proxies
 
@@ -85,6 +104,19 @@ account. A refused origin leaves the service pending, and Blesta emails you the 
 
 A proxy has no power state, so suspending it in Blesta marks it suspended but traffic keeps being protected until you
 cancel it.
+
+The origin is checked again on Unsuspend and on a plan change: if the address no longer belongs to one of the same
+customer's servers (that server was cancelled and its address given to someone else), the module refuses and keeps
+the proxy as it is.
+
+### Copies of Blesta (staging, restored backups)
+
+A copy of your Blesta database carries the same API token and the same service ids, so its cron could suspend or
+cancel your live customers' servers. The module records the company hostname it first ran at. When Blesta runs at
+another hostname, every change on Clouduxe pauses with a message that says so.
+
+- On a copy: do not confirm. Change the API token row to a sandbox token (`cxk_test_`) instead.
+- If you really moved Blesta: open any Clouduxe service's admin tab and click **Confirm panel moved**.
 
 ## How things behave
 
@@ -104,12 +136,15 @@ cancel it.
 - **Suspension is yours.** Clouduxe has no suspension you can set, so a Blesta suspension powers the server off and
   blocks your customer's controls. If Clouduxe suspends a service itself (an overdue invoice on your Clouduxe account),
   Unsuspend says so: pay the Clouduxe invoice first.
-- **Upgrades only.** Clouduxe offers moves to a bigger plan through the API. A downgrade fails with a message; ask
-  Clouduxe support for it. A VPS gets its new memory and disk at its next power cycle: restart it once the change is
-  applied.
+- **Upgrades only.** Clouduxe offers moves to a bigger plan through the API. A downgrade fails with a message before
+  Blesta changes the package, so the service stays as it was; ask Clouduxe support for it. A VPS gets its new memory
+  and disk at its next power cycle: restart it once the change is applied. A plan change already waiting is not sent
+  again.
 - **Passwords are never shown in Blesta.** Reset root password asks Clouduxe to email the new password to your Clouduxe
-  account's owner address, not to your customer. Send it on to your customer yourself. A reinstall without SSH keys
-  sets a new password the module never reads: run Reset root password once the reinstall finishes.
+  account's owner address, not to your customer. Send it on to your customer yourself. Reinstall needs the package's
+  SSH key ids and sets no password your customer could need.
+- **Tab buttons carry their own form token.** Every action on the Clouduxe and Server tabs posts a token the module
+  ties to the session and that service, and the module refuses an action without it.
 
 ## Test it
 
@@ -133,6 +168,9 @@ Every error names what went wrong, the Clouduxe error code and a request id. Quo
 | This plan is sold out | Pick another plan or region, or try later. |
 | The outcome is not known. Run it again | Activate the service again: it will not run twice. |
 | has no Clouduxe match | The service's term is not a Clouduxe period. Set a fixed billing cycle on the package. |
+| not on this product's allowed plan list | Add the value to the package's Allowed plans (or Allowed images), or fix the option's values. |
+| changes are paused because this panel now runs at | See "Copies of Blesta" above. |
+| Reinstall is off for this product | Set the SSH key ids on the package. |
 | This action is not open on the Clouduxe API for this module yet | Update the module to the latest release. |
 
 ## Uninstall

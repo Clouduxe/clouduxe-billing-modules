@@ -4,18 +4,25 @@ Sell Clouduxe VPS, Dedicated servers and DDoS-protected proxies to your customer
 and pays, WHMCS orders the server on your Clouduxe account, paid from your Clouduxe wallet credit, and shows your
 customer its address, status and power controls in the client area.
 
+> **Preview:** ordering, plan changes and termination start working when the Clouduxe public API opens them.
+
 ## What it does
 
 | In WHMCS | On Clouduxe |
 |---|---|
 | Create | Orders the plan set on the product, paid from wallet credit. A retried Create never orders twice. |
-| Suspend | Powers the server off, marks it suspended and blocks your customer's power, reinstall and password actions. |
+| Suspend | Marks the server suspended, powers it off and waits for the power-off to finish. If it fails or is still running, Suspend fails, so WHMCS tries again. Blocks your customer's power, reinstall and password actions. |
 | Unsuspend | Clears the mark and boots the server. |
 | Terminate | Terminates the service at once. The current period is not refunded; the server and its data are deleted. |
 | Upgrade (Change Package) | Changes to the new product's plan. The charge for the rest of the period is paid from wallet credit. |
-| Admin buttons | Boot, Restart, Shut down, Power off, Reinstall (same OS), Reset root password, Refresh details. |
-| Client area | Status, IP addresses, hostname, OS, region, traffic this period, and Restart, Boot, Shut down, Power off. Optionally reinstall and password reset. |
+| Delete a service or client | Terminates the Clouduxe service first, through the same path as Terminate, so nothing keeps renewing. |
+| Admin buttons | Boot, Restart, Shut down, Power off, Reinstall (same OS, needs SSH keys), Reset root password, Refresh details, Confirm panel moved. |
+| Client area | Status, IP addresses, hostname, OS, region, traffic this period, and Restart, Boot, Shut down, Power off. Optionally reinstall (needs SSH keys) and password reset. |
 | Daily cron | Copies each server's addresses into the service's Dedicated IP and Assigned IPs, and its traffic into bandwidth usage. |
+
+If Terminate, Suspend or Unsuspend finds no stored link to Clouduxe (an order whose answer was lost), the module first
+looks Clouduxe up for a service made for this WHMCS service and acts on it. Only when Clouduxe has nothing does it
+answer that there is nothing to do.
 
 ## Requirements
 
@@ -25,7 +32,8 @@ customer its address, status and power controls in the client area.
 
 ## Install
 
-1. Download `clouduxe-whmcs.zip` and unzip it into your WHMCS root folder. It adds `modules/servers/clouduxe/`.
+1. Download `clouduxe-whmcs.zip` and unzip it into your WHMCS root folder. It adds `modules/servers/clouduxe/`,
+   including `hooks.php` (the upgrade check and the delete hooks), which WHMCS loads from the module's folder.
 2. Nothing else to install: the module carries everything it needs. On first use it creates two small tables,
    `mod_clouduxe_services` and `mod_clouduxe_settings`.
 
@@ -46,6 +54,9 @@ Make the token as the account owner: password resets need an owner's token. If y
 address, add it to the token's IP allowlist.
 
 Treat the token like a password. Never paste it into a ticket, a product description or a custom field.
+
+Do not change the token while orders are being set up: a retried Create under a new token may not find the order the
+old token placed. Wait until every pending order shows its service.
 
 ## Add the server
 
@@ -73,6 +84,10 @@ Click **Test Connection**. It checks the token and names any missing scope. Then
    - **Hostname domain:** for customers who enter no full hostname. The server becomes
      `srv<service id>.<this domain>`.
    - **Customer reinstall and password reset:** tick to let customers do these from the client area.
+   - **SSH key ids for reinstall:** up to 10 key ids from your Clouduxe SSH key library, separated by commas. Every
+     reinstall puts these keys on the server for root. Reinstall, for you and your customers, stays off while this is
+     empty, because a reinstall without a key sets a new root password that nobody receives. Reinstall offers Linux
+     images only.
 3. Choose **Automatically set up the product as soon as the first payment is received**.
 
 ### Let customers choose the region or OS
@@ -95,6 +110,20 @@ or point traffic at, another customer's server. Clouduxe also refuses any addres
 A proxy has no power state, so suspending it in WHMCS marks it suspended but traffic keeps being protected until you
 terminate it.
 
+The origin is checked again on Unsuspend and on a plan change: if the address no longer belongs to one of the same
+customer's servers (that server was terminated and its address given to someone else), the module refuses and keeps
+the proxy as it is.
+
+### Copies of WHMCS (staging, restored backups)
+
+A copy of your WHMCS database carries the same API token and the same service ids, so its cron could suspend or
+terminate your live customers' servers. The module records the System URL it first ran at. When WHMCS runs at
+another System URL, every change on Clouduxe pauses with a message that says so.
+
+- On a copy: do not confirm. Change the server's token to a sandbox token (`cxk_test_`) instead.
+- If you really moved WHMCS: open any Clouduxe service in the admin area and click **Confirm panel moved (never on a
+  copy)**.
+
 ## How things behave
 
 - **Create answers as soon as the order is paid.** The server is then built: a VPS in minutes, a Dedicated server can
@@ -106,12 +135,18 @@ terminate it.
 - **Suspension is yours.** Clouduxe has no suspension you can set, so a WHMCS suspension powers the server off and
   blocks your customer's controls. If Clouduxe suspends a service itself (an overdue invoice on your Clouduxe account),
   Unsuspend says so: pay the Clouduxe invoice first.
-- **Upgrades only.** Clouduxe offers moves to a bigger plan through the API. A downgrade fails with a message; ask
-  Clouduxe support for it. A VPS gets its new memory and disk at its next power cycle: restart it once the change is
-  applied.
+- **Upgrades only.** Clouduxe offers moves to a bigger plan through the API. When your customer orders an upgrade
+  in the cart, the module checks the new product's plan first and refuses one Clouduxe would refuse, before WHMCS
+  switches the product or its price. If you change the package yourself in the admin area and Clouduxe refuses, the
+  message says the server stays on its plan: move the service back to its old product so WHMCS and Clouduxe agree.
+  Ask Clouduxe support for a downgrade. A VPS gets its new memory and disk at its next power cycle: restart it once
+  the change is applied. A plan change already waiting is not sent again.
 - **Passwords are never shown in WHMCS.** Reset root password asks Clouduxe to email the new password to your Clouduxe
-  account's owner address, not to your customer. Send it on to your customer yourself. A reinstall without SSH keys
-  sets a new password the module never reads: run Reset root password once the reinstall finishes.
+  account's owner address, not to your customer. Send it on to your customer yourself. Reinstall needs the product's
+  SSH key ids and sets no password your customer could need.
+- **Client-area buttons carry their own form token.** Every client action is a POST with a token the module ties to
+  your customer's session and that service, and the module refuses an action without it, whatever WHMCS itself
+  checks.
 
 ## Test it
 
@@ -134,6 +169,8 @@ Common ones:
 | The API token is missing a scope | Make a token with the scopes above and save it on the server. |
 | This plan is sold out | Pick another plan or region, or try later. |
 | The outcome is not known. Run it again | Run the same action again: it will not run twice. |
+| changes are paused because this panel now runs at | See "Copies of WHMCS" above. |
+| Reinstall is off for this product | Set the SSH key ids in the product's module settings. |
 | This action is not open on the Clouduxe API for this module yet | Update the module to the latest release. |
 
 ## Uninstall

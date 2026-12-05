@@ -6,9 +6,11 @@ the Clouduxe API, and shows your customers their server's details in your panel'
 
 | Panel | Folder | Status |
 |---|---|---|
-| WHMCS | [`whmcs/`](whmcs/README.md) | Ready |
-| Blesta | [`blesta/`](blesta/README.md) | Ready |
-| Paymenter | [`paymenter/`](paymenter/README.md) | Ready |
+| WHMCS | [`whmcs/`](whmcs/README.md) | Preview |
+| Blesta | [`blesta/`](blesta/README.md) | Preview |
+| Paymenter | [`paymenter/`](paymenter/README.md) | Preview |
+
+**Preview:** ordering, plan changes and termination start working when the Clouduxe public API opens them.
 
 ## Layout
 
@@ -43,7 +45,13 @@ bin/bundle.sh /path/to/clouduxe-php
 
 - The API token lives only in the panel's own server settings. The modules never log it: log entries are scrubbed of
   tokens, passwords and customer details.
-- Root passwords are never read or shown by a module. A password reset is emailed by Clouduxe.
+- Root passwords are never read or shown by a module. A password reset is emailed by Clouduxe. Reinstall runs only
+  with SSH keys set on the product (Linux images only), so it never sets a password nobody receives.
+- A plan or OS chosen at order comes only from options whose values you defined; free-text values are refused.
+- Client-area actions carry the module's own form token, tied to the session and the service.
+- A copy of a panel (staging, a restored backup) pauses all changes on Clouduxe until an admin confirms the panel
+  really moved. On a copy, use a sandbox token instead.
+- A proxy's origin must be one of the same customer's own servers, at order and again on unsuspend and plan change.
 - The modules only ever call `https://api.clouduxe.com/v1`.
 
 ## License

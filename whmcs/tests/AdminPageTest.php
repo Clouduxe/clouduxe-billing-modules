@@ -199,4 +199,68 @@ final class AdminPageTest extends TestCase
         $page->handle('POST', ['action' => 'sync_apply'], ['cx_token' => $this->token(), 'cx_op' => 'hide', 'cx_products' => [(string) $pid], 'cx_fingerprint' => $this->hiddenValue($hidePreview, 'cx_fingerprint')]);
         $this->assertTrue($this->store->subs[$sg]['hidden']);
     }
+
+    /** Every posted value HTML-encoded, as WHMCS may do to request variables before a module sees them. */
+    private static function encoded(array $post): array
+    {
+        $out = [];
+        foreach ($post as $k => $v) {
+            $out[$k] = is_array($v) ? self::encoded($v) : htmlspecialchars((string) $v, ENT_QUOTES, 'UTF-8');
+        }
+        return $out;
+    }
+
+    /** @return list<string> */
+    private function previewThenCreateEncoded(string $groupName): array
+    {
+        $page = $this->page();
+        $choices = ['cx_group' => '0', 'cx_group_name' => $groupName] + $this->selection();
+        $preview = $page->handle('POST', ['action' => 'preview'], self::encoded(['cx_token' => $this->token()] + $choices));
+        $this->assertStringContainsString('Create these products', $preview);
+        $packed = $this->hiddenValue($preview, 'cx_selection');
+        $this->assertSame($packed, htmlspecialchars($packed, ENT_QUOTES, 'UTF-8'), 'the carried selection is untouched by HTML encoding');
+        $done = $page->handle('POST', ['action' => 'create'], self::encoded(['cx_token' => $this->token(), 'cx_selection' => $packed, 'cx_fingerprint' => $this->hiddenValue($preview, 'cx_fingerprint')]));
+        return [$preview, $done];
+    }
+
+    public function testAnHtmlEncodedPostStillCreatesAndMatchesTheExistingGroupByName(): void
+    {
+        // Once with the group stored as typed, once stored HTML-encoded, as WHMCS's own admin pages may save it.
+        foreach (["Tom & Jerry's", 'Tom &amp; Jerry&#039;s'] as $stored) {
+            $this->setUp();
+            $this->store->productGroups[] = ['id' => 7, 'name' => $stored];
+            [, $done] = $this->previewThenCreateEncoded("tom & jerry's");
+            $this->assertStringContainsString('Created VPS NVMe 4 as product #', $done, $stored);
+            $this->assertCount(2, $this->store->productGroups, 'no second group: ' . $stored);
+            $pid = (int) array_key_first($this->store->products);
+            $this->assertSame(7, $this->store->products[$pid]['groupId'], 'the product went into the existing group: ' . $stored);
+        }
+    }
+
+    public function testANewGroupNameIsStoredAsTypedNeverDoubleEncoded(): void
+    {
+        [$preview, $done] = $this->previewThenCreateEncoded("R&D's <servers>");
+        $this->assertStringContainsString('Created VPS NVMe 4 as product #', $done);
+        $this->assertCount(2, $this->store->productGroups);
+        $this->assertSame("R&D's", end($this->store->productGroups)['name'], 'decoded once, then tags dropped');
+        $this->assertStringNotContainsString('&amp;amp;', $preview . $done);
+    }
+
+    public function testACarriedSelectionThatDoesNotDecodeIsRefusedWhole(): void
+    {
+        $page = $this->page();
+        $preview = $page->handle('POST', ['action' => 'preview'], ['cx_token' => $this->token()] + $this->selection());
+        $packed = $this->hiddenValue($preview, 'cx_selection');
+        $fingerprint = $this->hiddenValue($preview, 'cx_fingerprint');
+        foreach ([(string) json_encode($this->selection()), $packed . '!', substr($packed, 0, -1), 'a b', '', base64_encode('not json')] as $bad) {
+            $html = $page->handle('POST', ['action' => 'create'], ['cx_token' => $this->token(), 'cx_selection' => $bad, 'cx_fingerprint' => $fingerprint]);
+            $this->assertStringContainsString('came back from the browser changed', $html, $bad);
+        }
+        $this->assertSame([], $this->store->products);
+        $this->assertSame([], $this->store->catalog);
+        // Padded or standard base64 of the same choices still reads.
+        $standard = strtr($packed, '-_', '+/') . str_repeat('=', (4 - strlen($packed) % 4) % 4);
+        $done = $page->handle('POST', ['action' => 'create'], ['cx_token' => $this->token(), 'cx_selection' => $standard, 'cx_fingerprint' => $fingerprint]);
+        $this->assertStringContainsString('Created VPS NVMe 4 as product #', $done);
+    }
 }

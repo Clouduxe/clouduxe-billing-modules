@@ -11,6 +11,11 @@ namespace Clouduxe\BillingModules\WhmcsCatalog;
  * Form fields (all prefixed cx_): regions[size][] (plan ids), group (a product group id, or 0 for a new one),
  * group_name, server_group (0 to make one), images[], cycles[], currency, mode, markup, fixed, rounding, below_cost,
  * unchecked_ok, typed[size][months], profile[size], ports[size], update_prices.
+ *
+ * WHMCS can HTML-encode every request variable before a module sees it ("Tom & Jerry" arrives as "Tom &amp; Jerry").
+ * Typed text is decoded once here, before it is cut to length or used, so a name is stored and matched as the host
+ * typed it. The preview carries the whole selection to the confirm step as base64 JSON (pack and unpack), which that
+ * encoding never changes.
  */
 final class Selection
 {
@@ -54,8 +59,8 @@ final class Selection
                 continue;
             }
             foreach (self::arr($byMonths) as $months => $price) {
-                if (is_int($months) && is_string($price) && trim($price) !== '') {
-                    $typed[$size][$months] = substr(trim($price), 0, 20);
+                if (is_int($months) && is_string($price) && trim(self::text($price)) !== '') {
+                    $typed[$size][$months] = substr(trim(self::text($price)), 0, 20);
                 }
             }
         }
@@ -63,7 +68,7 @@ final class Selection
             $out = [];
             foreach (self::arr($v) as $k => $s) {
                 if (is_string($k) && is_string($s)) {
-                    $out[$k] = substr(trim($s), 0, 200);
+                    $out[$k] = substr(trim(self::text($s)), 0, 200);
                 }
             }
             return $out;
@@ -71,7 +76,7 @@ final class Selection
         $rule = [];
         foreach (['mode', 'markup', 'fixed', 'rounding', 'below_cost', 'unchecked_ok'] as $f) {
             $v = $in['cx_' . $f] ?? null;
-            $rule[$f] = is_string($v) ? substr(trim($v), 0, 20) : null;
+            $rule[$f] = is_string($v) ? substr(trim(self::text($v)), 0, 20) : null;
         }
         $cycles = [];
         foreach (self::arr($in['cx_cycles'] ?? null) as $c) {
@@ -84,7 +89,7 @@ final class Selection
         return new self(
             $regions,
             self::int($in['cx_group'] ?? 0),
-            is_string($in['cx_group_name'] ?? null) ? substr(trim($in['cx_group_name']), 0, 100) : '',
+            is_string($in['cx_group_name'] ?? null) ? substr(trim(self::text($in['cx_group_name'])), 0, 100) : '',
             self::int($in['cx_server_group'] ?? 0),
             array_values(array_unique(array_filter(self::arr($in['cx_images'] ?? null), static fn ($v): bool => is_string($v) && $v !== '' && strlen($v) <= 100))),
             array_values(array_unique($cycles)),
@@ -117,6 +122,38 @@ final class Selection
             $in['cx_' . $f] = $v ?? '';
         }
         return $in;
+    }
+
+    /** The selection as the preview's hidden field carries it: JSON in URL-safe base64, without padding. */
+    public static function pack(array $input): string
+    {
+        return rtrim(strtr(base64_encode((string) json_encode($input, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)), '+/', '-_'), '=');
+    }
+
+    /**
+     * The fields pack() wrote, or null for anything that is not exactly that: either base64 alphabet, padded or not,
+     * that decodes to a JSON object or list. Never a partial result.
+     */
+    public static function unpack(string $packed): ?array
+    {
+        if ($packed === '' || strlen($packed) > 2_000_000) {
+            return null;
+        }
+        if (preg_match('/\A[A-Za-z0-9_-]+={0,2}\z/', $packed) !== 1 && preg_match('/\A[A-Za-z0-9+\/]+={0,2}\z/', $packed) !== 1) {
+            return null;
+        }
+        $raw = base64_decode(strtr(rtrim($packed, '='), '-_', '+/'), true);
+        if (!is_string($raw) || $raw === '') {
+            return null;
+        }
+        $data = json_decode($raw, true, 32);
+        return is_array($data) ? $data : null;
+    }
+
+    /** Text as the host typed it: WHMCS may have HTML-encoded it on the way in. */
+    public static function text(string $v): string
+    {
+        return html_entity_decode($v, ENT_QUOTES | ENT_HTML5, 'UTF-8');
     }
 
     private static function arr(mixed $v): array

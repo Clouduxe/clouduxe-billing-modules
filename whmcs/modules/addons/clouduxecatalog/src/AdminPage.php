@@ -253,12 +253,18 @@ final class AdminPage
         return $out;
     }
 
-    /** The selection a preview carried as JSON, or the posted fields themselves. */
+    /**
+     * The selection a preview carried (base64 JSON, see Selection::pack), or the posted fields themselves. A carried
+     * selection that does not decode cleanly is refused whole, never read in part.
+     */
     private static function carried(array $post): array
     {
-        if (is_string($post['cx_selection'] ?? null)) {
-            $data = json_decode($post['cx_selection'], true);
-            return is_array($data) ? $data : [];
+        if (array_key_exists('cx_selection', $post)) {
+            $data = is_string($post['cx_selection']) ? Selection::unpack(trim($post['cx_selection'])) : null;
+            if ($data === null) {
+                throw new PricingError('Your choices came back from the browser changed or cut short, so nothing was done. Go back to the catalog and choose again.');
+            }
+            return $data;
         }
         return $post;
     }

@@ -344,13 +344,13 @@ final class View
             $h .= '</div></div>';
         }
         if ($ready) {
-            $body = self::hidden(['cx_selection' => (string) json_encode($s->toInput())]) . self::hidden(['cx_fingerprint' => $prepared['fingerprint']]);
+            $body = self::hidden(['cx_selection' => Selection::pack($s->toInput())]) . self::hidden(['cx_fingerprint' => $prepared['fingerprint']]);
             $body .= '<button type="submit" class="btn btn-success">Create these products</button>';
             $h .= $this->form('create', $serverId, $body, ' style="display:inline-block"');
         } else {
             $h .= '<div class="alert alert-danger">Nothing is created until the problems above are fixed.</div>';
         }
-        $back = self::hidden(['cx_selection' => (string) json_encode($s->toInput())]) . ' <button type="submit" class="btn btn-default">Change my choices</button>';
+        $back = self::hidden(['cx_selection' => Selection::pack($s->toInput())]) . ' <button type="submit" class="btn btn-default">Change my choices</button>';
         $h .= $this->form('configure', $serverId, $back, ' style="display:inline-block;margin-left:6px"');
         return $h;
     }

@@ -524,12 +524,28 @@ final class Builder
         if ($name === '') {
             throw new PricingError('Pick a product group, or type a name for a new one.');
         }
+        return $this->findProductGroup($name) ?? ['id' => 0, 'name' => $name];
+    }
+
+    /** The WHMCS product group with this name, compared as groupKey() does, or null. */
+    private function findProductGroup(string $name): ?array
+    {
+        $key = self::groupKey($name);
         foreach ($this->store->productGroups() as $g) {
-            if (strcasecmp($g['name'], $name) === 0) {
+            if (self::groupKey($g['name']) === $key) {
                 return $g;
             }
         }
-        return ['id' => 0, 'name' => $name];
+        return null;
+    }
+
+    /**
+     * A product group name as it is compared: HTML entities decoded (WHMCS may store or post "&amp;" for "&"), spaces
+     * collapsed, case ignored. The same key finds an existing group, and names the claim that makes a new one.
+     */
+    public static function groupKey(string $name): string
+    {
+        return strtolower(trim((string) preg_replace('/\s+/', ' ', Selection::text($name))));
     }
 
     /** @return array{id: int, name: string} id 0 to make a group named Clouduxe holding the server, on Create */

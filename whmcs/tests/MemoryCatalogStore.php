@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Clouduxe\BillingModules\Whmcs\Tests;
 
+use Clouduxe\BillingModules\WhmcsCatalog\Builder;
 use Clouduxe\BillingModules\WhmcsCatalog\Store;
 
 /**
@@ -41,6 +42,8 @@ final class MemoryCatalogStore implements Store
     public array $subs = [];
     public array $customFields = [];
     public int $nextId = 100;
+    /** mod_clouduxe_catalog's own auto-increment id */
+    public int $nextRowId = 0;
     public int $now = 1_800_000_000;
     /** @var array<string, int> method => the call number that throws */
     public array $failAt = [];
@@ -110,7 +113,7 @@ final class MemoryCatalogStore implements Store
         if (isset($this->catalog[$k])) {
             return false;
         }
-        $this->catalog[$k] = ['sizeKey' => $sizeKey, 'productId' => 0, 'serverId' => $serverId, 'type' => $type, 'planIds' => [], 'currency' => '', 'currencyId' => 0, 'cost' => [], 'rule' => [], 'complete' => false, 'claimedAt' => $now, 'updatedAt' => $now];
+        $this->catalog[$k] = ['id' => ++$this->nextRowId, 'sizeKey' => $sizeKey, 'productId' => 0, 'serverId' => $serverId, 'type' => $type, 'planIds' => [], 'currency' => '', 'currencyId' => 0, 'cost' => [], 'rule' => [], 'complete' => false, 'claimedAt' => $now, 'updatedAt' => $now];
         return true;
     }
 
@@ -123,7 +126,7 @@ final class MemoryCatalogStore implements Store
         }
         // Stored as JSON in WHMCS: round-trip so no object or int-key quirk survives that would not survive there.
         $fields = json_decode((string) json_encode($fields), true);
-        unset($fields['serverId'], $fields['sizeKey'], $fields['claimedAt']);
+        unset($fields['id'], $fields['serverId'], $fields['sizeKey'], $fields['claimedAt']);
         $this->catalog[$k] = array_replace($this->catalog[$k], $fields);
     }
 
@@ -233,14 +236,15 @@ final class MemoryCatalogStore implements Store
         return $id;
     }
 
-    public function orphanProduct(array $planIds, array $serverGroupIds): ?int
+    public function orphanProduct(string $marker, array $planIds, array $serverGroupIds): ?int
     {
         $this->hit(__FUNCTION__);
         $recorded = array_column($this->catalog, 'productId');
         $found = null;
         foreach ($this->products as $id => $p) {
-            if ($p['module'] === 'clouduxe' && in_array($p['settings'][1] ?? '', $planIds, true) && in_array($p['serverGroupId'], $serverGroupIds, true)
-                && $p['hidden'] && $p['stockcontrol'] && $p['qty'] === 0 && !in_array($id, $recorded, true)) {
+            if ($marker !== '' && ($p['settings'][Builder::MARKER_SETTING] ?? '') === $marker
+                && $p['module'] === 'clouduxe' && in_array($p['settings'][1] ?? '', $planIds, true) && in_array($p['serverGroupId'], $serverGroupIds, true)
+                && $p['hidden'] && $p['retired'] && $p['stockcontrol'] && $p['qty'] === 0 && !in_array($id, $recorded, true)) {
                 $found = max($found ?? 0, $id);
             }
         }
@@ -253,6 +257,7 @@ final class MemoryCatalogStore implements Store
         $this->products[$productId]['hidden'] = false;
         $this->products[$productId]['retired'] = false;
         $this->products[$productId]['stockcontrol'] = false;
+        $this->products[$productId]['settings'][Builder::MARKER_SETTING] = '';
     }
 
     /** Whether a customer could order the product, as WHMCS's cart decides. */

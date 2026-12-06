@@ -25,7 +25,7 @@ interface Store
 
     /**
      * The mapping row for a size of one WHMCS server, or null. Rows are keyed by (server, size): two Clouduxe servers
-     * selling the same size each get a product of their own. Row: sizeKey, productId (0 while claimed), serverId,
+     * selling the same size each get a product of their own. Row: id (the row's own id), sizeKey, productId (0 while claimed), serverId,
      * type, planIds (region => plan id), currency (Clouduxe), currencyId (WHMCS), cost (plan id => months => minor
      * units), rule, claimedAt (the time a request took the row to work on it, 0 when free), complete (true once the
      * product's prices and options are all written and it is shown).
@@ -87,7 +87,8 @@ interface Store
 
     /**
      * Creates a product with this module's settings, so it behaves like one set up by hand. $p: name, description,
-     * groupId, type (server or other), serverGroupId, settings (configoption number => value).
+     * groupId, type (server or other), serverGroupId, settings (configoption number => value; 1 to 8 are the server
+     * module's, Builder::MARKER_SETTING holds the claim marker).
      *
      * The product cannot be ordered from the moment it exists: hidden, retired, stock control on with none in stock,
      * and every cycle in every currency off (-1.00). $created gets the new id as soon as WHMCS answers it, before any
@@ -100,16 +101,18 @@ interface Store
     public function addProduct(array $p, \Closure $created): int;
 
     /**
-     * A product this module began to make for one of $planIds but never recorded: module clouduxe, its Plan setting one
-     * of $planIds, in one of $serverGroupIds, still blocked from orders as addProduct left it, and in no mapping row.
-     * The newest such product, or null.
+     * A product this module began to make under one claim but never recorded: its marker setting
+     * (Builder::MARKER_SETTING) equal to $marker, module clouduxe, its Plan setting one of $planIds, in one of
+     * $serverGroupIds, still blocked from orders as addProduct left it (hidden, retired where WHMCS has that column,
+     * stock control with none in stock), and in no mapping row. A product the host paused by hand carries no marker
+     * and is never answered. The newest such product, or null.
      *
      * @param list<string> $planIds
      * @param list<int>    $serverGroupIds
      */
-    public function orphanProduct(array $planIds, array $serverGroupIds): ?int;
+    public function orphanProduct(string $marker, array $planIds, array $serverGroupIds): ?int;
 
-    /** Lifts addProduct's order block: shown, not retired, no stock control. */
+    /** Lifts addProduct's order block: shown, not retired, no stock control, and the claim marker cleared. */
     public function openProduct(int $productId): void;
 
     /** @param array<int, ?string> $prices months => price, null for a cycle that is off */

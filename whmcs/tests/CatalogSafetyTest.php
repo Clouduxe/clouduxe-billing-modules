@@ -142,6 +142,40 @@ final class CatalogSafetyTest extends TestCase
         $this->assertSame([], $this->store->productPricing(50, 1), 'the host\'s product is untouched');
     }
 
+    public function testAProductTheHostPausedByHandIsNeverTakenOver(): void
+    {
+        // Hidden, out of stock with stock control, the same plan and server group: what a half-made product looks
+        // like, but with no claim marker. Once not retired, once retired as well.
+        foreach ([false, true] as $retired) {
+            $this->setUp();
+            $this->store->products[50] = ['name' => 'Paused VPS', 'hidden' => true, 'retired' => $retired, 'stockcontrol' => true, 'qty' => 0, 'type' => 'server', 'groupId' => 2, 'serverGroupId' => 4, 'settings' => [1 => 'vps-nvme-4-mumbai', 3 => 'match'], 'description' => '', 'module' => 'clouduxe'];
+            $this->store->claim(1, 'vps-nvme-4', 'vps', $this->store->now - Builder::CLAIM_SECONDS - 1);
+            $run = $this->build($this->selection(), new Catalog(CatalogFixtures::plans()));
+            $this->assertSame('success', $run['messages'][0]['level'], $run['messages'][0]['text']);
+            $this->assertStringStartsWith('Created ', $run['messages'][0]['text'], 'a new product is made, not the paused one finished');
+            $this->assertNotSame(50, $this->store->mapping(1, 'vps-nvme-4')['productId']);
+            $this->assertCount(2, $this->store->products);
+            $this->assertTrue($this->store->products[50]['hidden'], 'the paused product stays hidden');
+            $this->assertSame($retired, $this->store->products[50]['retired']);
+            $this->assertSame([], $this->store->productPricing(50, 1), 'its prices are untouched');
+            $this->assertNull($this->store->configGroup(50), 'no options were put on it');
+        }
+    }
+
+    public function testAHalfMadeProductCarriesItsClaimsMarkerUntilItIsOpened(): void
+    {
+        $this->store->failAt = ['saveMapping' => 1];
+        $cat = new Catalog(CatalogFixtures::plans());
+        $this->build($this->selection(), $cat);
+        $pid = (int) array_key_first($this->store->products);
+        $row = $this->store->mapping(1, 'vps-nvme-4');
+        $this->assertSame(Builder::marker($row), $this->store->products[$pid]['settings'][Builder::MARKER_SETTING]);
+        $this->assertStringStartsWith('cxcatalog:' . $row['id'] . ':', Builder::marker($row));
+        $this->build($this->selection(), $cat, $this->store->now + Builder::CLAIM_SECONDS + 1);
+        $this->assertSame($pid, $this->store->mapping(1, 'vps-nvme-4')['productId']);
+        $this->assertSame('', $this->store->products[$pid]['settings'][Builder::MARKER_SETTING], 'cleared once open');
+    }
+
     public function testAnotherServersHalfMadeProductIsNeverTakenOver(): void
     {
         $cat = new Catalog(CatalogFixtures::plans());

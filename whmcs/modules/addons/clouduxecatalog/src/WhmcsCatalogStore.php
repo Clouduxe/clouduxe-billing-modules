@@ -268,7 +268,7 @@ final class WhmcsCatalogStore implements Store
         }
         $currencies = array_column($this->currencies(), 'id');
         $settings = [];
-        for ($i = 1; $i <= 8; $i++) {
+        foreach (array_unique(array_merge(range(1, 8), [Builder::MARKER_SETTING])) as $i) {
             $settings['configoption' . $i] = (string) ($p['settings'][$i] ?? '');
         }
         // AddProduct (developers.whmcs.com/api-reference/addproduct/). The product is asked for already blocked from
@@ -311,29 +311,38 @@ final class WhmcsCatalogStore implements Store
         return $pid;
     }
 
-    public function orphanProduct(array $planIds, array $serverGroupIds): ?int
+    public function orphanProduct(string $marker, array $planIds, array $serverGroupIds): ?int
     {
-        if ($planIds === [] || $serverGroupIds === []) {
+        $column = 'configoption' . Builder::MARKER_SETTING;
+        if ($marker === '' || $planIds === [] || $serverGroupIds === []) {
+            return null;
+        }
+        $columns = $this->columnsOf('tblproducts');
+        if (!in_array($column, $columns, true)) {
+            // No column to carry the marker in this WHMCS: nothing can be told apart from a host's own product.
             return null;
         }
         self::ensureTables();
         $recorded = Capsule::table(self::CATALOG)->where('product_id', '>', 0)->pluck('product_id')->all();
-        $id = Capsule::table('tblproducts')
+        $q = Capsule::table('tblproducts')
+            ->where($column, $marker)
             ->where('servertype', 'clouduxe')
             ->whereIn('configoption1', array_values($planIds))
             ->whereIn('servergroup', array_values($serverGroupIds))
             ->where('hidden', 1)
             ->where('stockcontrol', 1)
             ->where('qty', 0)
-            ->whereNotIn('id', array_map('intval', $recorded))
-            ->orderBy('id', 'desc')
-            ->value('id');
+            ->whereNotIn('id', array_map('intval', $recorded));
+        if (in_array('retired', $columns, true)) {
+            $q->where('retired', 1);
+        }
+        $id = $q->orderBy('id', 'desc')->value('id');
         return is_numeric($id) && (int) $id > 0 ? (int) $id : null;
     }
 
     public function openProduct(int $productId): void
     {
-        $this->updateKnown('tblproducts', $productId, ['hidden' => 0, 'retired' => 0, 'stockcontrol' => 0]);
+        $this->updateKnown('tblproducts', $productId, ['hidden' => 0, 'retired' => 0, 'stockcontrol' => 0, 'configoption' . Builder::MARKER_SETTING => '']);
     }
 
     public function setProductPricing(int $productId, int $currencyId, array $prices): void
@@ -510,6 +519,7 @@ final class WhmcsCatalogStore implements Store
             return is_array($d) ? $d : [];
         };
         return [
+            'id' => (int) $row->id,
             'sizeKey' => (string) $row->size_key,
             'productId' => (int) $row->product_id,
             'serverId' => (int) $row->server_id,

@@ -20,7 +20,7 @@ final class WhmcsCatalogStoreTest extends TestCase
     private WhmcsCatalogStore $store;
 
     private const PRODUCT_COLUMNS = ['id', 'name', 'type', 'gid', 'description', 'hidden', 'retired', 'stockcontrol', 'qty', 'servertype', 'servergroup', 'autosetup', 'paytype',
-        'configoption1', 'configoption2', 'configoption3', 'configoption4', 'configoption5', 'configoption6', 'configoption7', 'configoption8'];
+        'configoption1', 'configoption2', 'configoption3', 'configoption4', 'configoption5', 'configoption6', 'configoption7', 'configoption8', 'configoption24'];
 
     protected function setUp(): void
     {
@@ -145,20 +145,35 @@ final class WhmcsCatalogStoreTest extends TestCase
     public function testOnlyABlockedUnrecordedProductOfThisServerIsAnOrphan(): void
     {
         WhmcsCatalogStore::ensureTables();
-        $ours = $this->newProduct();
-        $mine = $this->newProduct([1 => 'vps-nvme-4-singapore']);
-        $this->db->rows['tblproducts'][] = ['id' => 90, 'name' => 'By hand', 'hidden' => 0, 'retired' => 0, 'stockcontrol' => 0, 'qty' => 0, 'servertype' => 'clouduxe', 'servergroup' => 4, 'configoption1' => 'vps-nvme-4-mumbai'];
-        $this->db->rows['tblproducts'][] = ['id' => 91, 'name' => 'Other server', 'hidden' => 1, 'retired' => 1, 'stockcontrol' => 1, 'qty' => 0, 'servertype' => 'clouduxe', 'servergroup' => 5, 'configoption1' => 'vps-nvme-4-mumbai'];
+        $m = static fn (int $id, int $at): string => 'cxcatalog:' . $id . ':' . $at;
+        $ours = $this->newProduct([1 => 'vps-nvme-4-mumbai', 24 => $m(1, 100)]);
+        $mine = $this->newProduct([1 => 'vps-nvme-4-singapore', 24 => $m(2, 200)]);
+        $this->assertSame($m(1, 100), $this->db->find('tblproducts', $ours)['configoption24'], 'addProduct writes the marker');
+        $hand = ['hidden' => 1, 'retired' => 1, 'stockcontrol' => 1, 'qty' => 0, 'servertype' => 'clouduxe', 'servergroup' => 4, 'configoption1' => 'vps-nvme-4-mumbai', 'configoption24' => ''];
+        $this->db->rows['tblproducts'][] = ['id' => 90, 'name' => 'By hand', 'hidden' => 0, 'retired' => 0, 'stockcontrol' => 0] + $hand;
+        $this->db->rows['tblproducts'][] = ['id' => 91, 'name' => 'Other server', 'servergroup' => 5, 'configoption24' => $m(3, 300)] + $hand;
+        $this->db->rows['tblproducts'][] = ['id' => 92, 'name' => 'Paused by hand'] + $hand;
+        $this->db->rows['tblproducts'][] = ['id' => 93, 'name' => 'Marker but not retired', 'retired' => 0, 'configoption24' => $m(1, 100)] + $hand;
         $plans = ['vps-nvme-4-mumbai', 'vps-nvme-4-singapore'];
-        $this->assertSame($mine, $this->store->orphanProduct($plans, [4]), 'the newest blocked product of this server\'s groups');
+        $this->assertSame($mine, $this->store->orphanProduct($m(2, 200), $plans, [4]), 'the blocked product carrying this claim\'s marker');
+        $this->assertSame($ours, $this->store->orphanProduct($m(1, 100), $plans, [4]), 'a product that is not retired is never taken, even with the marker');
+        $this->assertNull($this->store->orphanProduct($m(9, 900), $plans, [4]), 'another claim\'s marker matches nothing');
+        $this->assertNull($this->store->orphanProduct('', $plans, [4]), 'a host\'s paused product (no marker) is never taken');
         $this->store->claim(1, 'vps-nvme-4', 'vps', 1);
         $this->store->saveMapping(1, 'vps-nvme-4', ['productId' => $mine]);
-        $this->assertSame($ours, $this->store->orphanProduct($plans, [4]), 'a recorded product is never an orphan');
+        $this->assertNull($this->store->orphanProduct($m(2, 200), $plans, [4]), 'a recorded product is never an orphan');
         $this->store->openProduct($ours);
-        $this->assertNull($this->store->orphanProduct($plans, [4]), 'an open product (the host\'s own) is never taken');
-        $this->assertSame(91, $this->store->orphanProduct($plans, [5]));
-        $this->assertNull($this->store->orphanProduct(['dedi-e3-mumbai'], [4, 5]));
-        $this->assertNull($this->store->orphanProduct($plans, []));
+        $this->assertSame('', $this->db->find('tblproducts', $ours)['configoption24'], 'opening a product clears its marker');
+        $this->assertNull($this->store->orphanProduct($m(1, 100), $plans, [4]), 'an open product (the host\'s own) is never taken');
+        $this->assertSame(91, $this->store->orphanProduct($m(3, 300), $plans, [5]));
+        $this->assertNull($this->store->orphanProduct($m(3, 300), $plans, [4]), 'only this server\'s groups');
+        $this->assertNull($this->store->orphanProduct($m(3, 300), ['dedi-e3-mumbai'], [4, 5]));
+        $this->assertNull($this->store->orphanProduct($m(3, 300), $plans, []));
+        $this->assertSame(1, $this->store->mapping(1, 'vps-nvme-4')['id'], 'a row answers its own id');
+
+        // A WHMCS whose product table has no column for the marker: nothing is ever taken over.
+        $this->db->columns['tblproducts'] = array_values(array_diff(self::PRODUCT_COLUMNS, ['configoption24']));
+        $this->assertNull((new WhmcsCatalogStore())->orphanProduct($m(3, 300), $plans, [5]));
     }
 
     public function testForgettingACachePrefixIsExact(): void

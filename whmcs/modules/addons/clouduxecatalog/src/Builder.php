@@ -35,6 +35,12 @@ final class Builder
     /** How long a request is taken to be still at work on a size it claimed or locked, in seconds. */
     public const CLAIM_SECONDS = 600;
 
+    /**
+     * The product setting (configoptionN) that carries a new product's claim marker until it is opened. The server
+     * module declares and reads configoption1 to 8 (all in use), so the marker goes in one it never declares or reads.
+     */
+    public const MARKER_SETTING = 24;
+
     public const PLAN_OPTION = 'Plan';
     public const OS_OPTION = 'Operating System';
 
@@ -580,9 +586,10 @@ final class Builder
                 if ($now - $seen < self::CLAIM_SECONDS) {
                     return $busy;
                 }
-                // A claim left by a request that stopped: it may have made the product without recording it.
+                // A claim left by a request that stopped: it may have made the product without recording it. Only a
+                // product carrying this very claim's marker is taken over, never one the host paused by hand.
                 $groups = array_map(static fn (array $g): int => $g['id'], $this->store->serverGroups($this->serverId));
-                $orphan = $this->store->orphanProduct($p['sizePlanIds'], $groups);
+                $orphan = $this->store->orphanProduct(self::marker($row), $p['sizePlanIds'], $groups);
                 if ($orphan !== null) {
                     if (!$this->store->lock($this->serverId, $key, $seen, $now)) {
                         return $busy;
@@ -602,6 +609,10 @@ final class Builder
             }
         }
         if (!$this->store->claim($this->serverId, $key, $p['type'], $now)) {
+            return $busy;
+        }
+        $claimed = $this->store->mapping($this->serverId, $key);
+        if ($claimed === null || (int) $claimed['productId'] !== 0 || (int) $claimed['claimedAt'] !== $now) {
             return $busy;
         }
         $pid = 0;
@@ -625,6 +636,7 @@ final class Builder
                     3 => self::CYCLE_MATCH,
                     5 => $p['proxy'] ? $p['profile'] : '',
                     6 => $p['proxy'] ? $p['ports'] : '',
+                    self::MARKER_SETTING => self::marker($claimed),
                 ],
             ], function (int $id) use (&$pid, &$recorded, $p, $prepared, $key, $now): void {
                 // Recorded before anything else is written, so a run that stops here never leads to a second product.
@@ -842,6 +854,15 @@ final class Builder
     private static function zero(): array
     {
         return array_fill_keys(OrderSpec::CYCLES, '0.00');
+    }
+
+    /**
+     * The marker a claim row writes on the product it makes: the row's id and the time it was claimed (its updatedAt,
+     * which nothing changes until the product is recorded; unlock() resets claimedAt, so that cannot be used).
+     */
+    public static function marker(array $row): string
+    {
+        return 'cxcatalog:' . (int) ($row['id'] ?? 0) . ':' . (int) ($row['updatedAt'] ?? 0);
     }
 
     private function record(array $p, array $prepared, int $pid, int $now): array

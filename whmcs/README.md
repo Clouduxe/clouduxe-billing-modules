@@ -95,7 +95,8 @@ cheapest region's; a dearer region adds its difference on its Plan entry, so you
 
 A new product cannot be ordered until it is fully set up: it stays hidden, retired and out of stock, with every cycle
 off in every currency, until its options and prices are written. If Create stops part way, run it again: it finishes
-the same product and never makes a second one.
+the same product and never makes a second one. It finishes only a product it started itself, which carries a marker in
+an unused module setting until it opens, so a product you made or paused by hand is never taken over.
 
 Running it again for a size that already has a product adds missing regions and systems. A new region is priced from
 the product's live price on every cycle the product is sold on, so it is never below its own cost; a region with no

@@ -9,14 +9,15 @@ everything it needs inside. This repository is where the modules are built and t
 
 | Panel | Install from | Source here | Status |
 |---|---|---|---|
-| WHMCS | [Clouduxe/clouduxe-whmcs](https://github.com/Clouduxe/clouduxe-whmcs) | [`whmcs/`](whmcs/README.md) | Preview |
-| Blesta | [Clouduxe/clouduxe-blesta](https://github.com/Clouduxe/clouduxe-blesta) | [`blesta/`](blesta/README.md) | Preview |
-| Paymenter | [Clouduxe/clouduxe-paymenter](https://github.com/Clouduxe/clouduxe-paymenter) | [`paymenter/`](paymenter/README.md) | Preview |
-| Clientexec | [Clouduxe/clouduxe-clientexec](https://github.com/Clouduxe/clouduxe-clientexec) | [`clientexec/`](clientexec/README.md) | Preview |
-| HostBill | [Clouduxe/clouduxe-hostbill](https://github.com/Clouduxe/clouduxe-hostbill) | [`hostbill/`](hostbill/README.md) | Preview (VPS and Dedicated only) |
+| WHMCS | [Clouduxe/clouduxe-whmcs](https://github.com/Clouduxe/clouduxe-whmcs) | [`whmcs/`](whmcs/README.md) | Beta |
+| Blesta | [Clouduxe/clouduxe-blesta](https://github.com/Clouduxe/clouduxe-blesta) | [`blesta/`](blesta/README.md) | Beta |
+| Paymenter | [Clouduxe/clouduxe-paymenter](https://github.com/Clouduxe/clouduxe-paymenter) | [`paymenter/`](paymenter/README.md) | Beta |
+| Clientexec | [Clouduxe/clouduxe-clientexec](https://github.com/Clouduxe/clouduxe-clientexec) | [`clientexec/`](clientexec/README.md) | Beta |
+| HostBill | [Clouduxe/clouduxe-hostbill](https://github.com/Clouduxe/clouduxe-hostbill) | [`hostbill/`](hostbill/README.md) | Beta (VPS and Dedicated only) |
 
-**Preview:** the Clouduxe public API is not open yet, so the modules cannot connect until it opens. Ordering, plan
-changes and termination start working when the API opens them.
+**Beta:** the Clouduxe API is live, so each module connects as soon as you add an API token. Ordering also needs
+**Order through the API** turned on in your Clouduxe API settings. The modules are new: try them on a staging install
+before you sell with them.
 
 ## Layout
 

@@ -56,7 +56,7 @@ class PluginClouduxe extends ServerPlugin
             'Description' => [
                 'type' => 'hidden',
                 'description' => lang('Description viewable by admin in server settings'),
-                'value' => lang('Clouduxe VPS, Dedicated servers and DDoS-protected proxies, paid from your Clouduxe wallet credit. Preview.'),
+                'value' => lang('Clouduxe VPS, Dedicated servers and DDoS-protected proxies, paid from your Clouduxe wallet credit.'),
             ],
             'API Token' => [
                 'type' => 'password',

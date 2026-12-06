@@ -26,7 +26,7 @@ require_once __DIR__ . '/bootstrap.php';
 
 class clouduxe extends HostingModule
 {
-    protected $description = 'Clouduxe VPS and Dedicated servers, paid from your Clouduxe wallet credit. Preview.';
+    protected $description = 'Clouduxe VPS and Dedicated servers, paid from your Clouduxe wallet credit.';
 
     protected $options = [
         'option1' => [

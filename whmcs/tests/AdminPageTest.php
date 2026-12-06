@@ -200,6 +200,18 @@ final class AdminPageTest extends TestCase
         $this->assertTrue($this->store->subs[$sg]['hidden']);
     }
 
+    #[\PHPUnit\Framework\Attributes\RunInSeparateProcess]
+    public function testTheAddonAnswersWhmcsUpgradeCallForEveryEarlierVersion(): void
+    {
+        define('WHMCS', true);
+        require_once __DIR__ . '/../modules/addons/clouduxecatalog/clouduxecatalog.php';
+        $this->assertTrue(function_exists('clouduxecatalog_upgrade'));
+        $this->assertSame('1.0.0', clouduxecatalog_config()['version']);
+        foreach ([[], ['version' => '0.9.0'], ['version' => '1.0.0'], ['version' => 7]] as $vars) {
+            $this->assertNull(clouduxecatalog_upgrade($vars), json_encode($vars));
+        }
+    }
+
     /** Every posted value HTML-encoded, as WHMCS may do to request variables before a module sees them. */
     private static function encoded(array $post): array
     {

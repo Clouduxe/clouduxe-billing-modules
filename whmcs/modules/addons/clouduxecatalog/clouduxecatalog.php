@@ -54,6 +54,20 @@ function clouduxecatalog_deactivate(): array
     return ['status' => 'success', 'description' => 'Clouduxe is off. Its two tables (mod_clouduxe_catalog, mod_clouduxe_cache) are kept; drop them yourself if you remove the module for good.'];
 }
 
+/**
+ * Called by WHMCS when the files are newer than the version it last recorded; $vars['version'] is that earlier version.
+ * No release has changed the tables yet, so there is nothing to move. A later release adds its step here, under the
+ * version it first ships in, so a host who skips releases still gets every step in order.
+ */
+function clouduxecatalog_upgrade(array $vars): void
+{
+    $from = is_string($vars['version'] ?? null) ? $vars['version'] : '0';
+    if (version_compare($from, '1.0.0', '<')) {
+        // Before 1.0.0 there was no release: activating makes the tables, nothing to change.
+        return;
+    }
+}
+
 function clouduxecatalog_output(array $vars): void
 {
     if (defined('CLOUDUXE_WHMCS_CATALOG_MISSING_SERVER')) {

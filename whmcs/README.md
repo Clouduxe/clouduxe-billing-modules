@@ -26,7 +26,8 @@ answer that there is nothing to do.
 
 ## Requirements
 
-- WHMCS 8.11 or later running on PHP 8.2 or later, with the curl and json extensions.
+- WHMCS 8.11 or later running on PHP 8.2 or later, with the curl and json extensions. PHP 8.1 is not supported: the
+  Clouduxe PHP SDK and the shared core bundled with the module need 8.2.
 - A Clouduxe account with wallet credit in its billing currency, and ordering through the API switched on (Clouduxe
   panel, API settings).
 

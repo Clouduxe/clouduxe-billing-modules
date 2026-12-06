@@ -225,6 +225,26 @@ final class CatalogSafetyTest extends TestCase
         $this->assertTrue($this->store->mapping(1, 'vps-nvme-4')['complete']);
     }
 
+    public function testAFailureAfterTheProductIsOpenSaysItIsOpen(): void
+    {
+        // saveMapping's first call records the new product; its second marks it complete, after it is opened.
+        $this->store->failAt = ['saveMapping' => 2];
+        $cat = new Catalog(CatalogFixtures::plans());
+        $first = $this->build($this->selection(), $cat);
+        $pid = (int) array_key_first($this->store->products);
+        $this->assertSame(1, $this->store->calls['openProduct']);
+        $this->assertSame('danger', $first['messages'][0]['level']);
+        $this->assertStringContainsString('open for orders', $first['messages'][0]['text']);
+        $this->assertStringNotContainsString('cannot be ordered', $first['messages'][0]['text']);
+        $this->assertTrue($this->store->orderable($pid), 'the message matches what customers see');
+        $this->assertFalse($this->store->mapping(1, 'vps-nvme-4')['complete']);
+
+        $retry = $this->build($this->selection(), $cat);
+        $this->assertSame('success', $retry['messages'][0]['level'], $retry['messages'][0]['text']);
+        $this->assertTrue($this->store->mapping(1, 'vps-nvme-4')['complete']);
+        $this->assertCount(1, $this->store->products);
+    }
+
     public function testEachServerGetsItsOwnProduct(): void
     {
         $this->store->servers[] = ['id' => 2, 'name' => 'Second account'];

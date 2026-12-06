@@ -174,6 +174,22 @@ final class PricingTest extends TestCase
         $this->assertSame([1 => 1500], $ok->base, 'typed prices are in the WHMCS currency, as typed');
     }
 
+    public function testAConvertedCostIsRoundedUpSoNoPriceSlipsBelowIt(): void
+    {
+        $usd = PriceContext::from('INR', 2, self::CURRENCIES);
+        // INR 1,000.40 is USD 12.0048: half up would say 12.00 and let a 12.00 price through below the true cost.
+        $this->assertSame(1201, $usd->costInSellCurrency(100040));
+        $this->assertSame(1201, $usd->costInSellCurrency(100001), 'any fraction rounds up');
+        $this->assertSame(1200, $usd->costInSellCurrency(100000), 'an exact amount stays as it is');
+        $this->assertSame(0, $usd->costInSellCurrency(0));
+        $low = Quote::make('VPS 4', ['a' => [1 => 100040]], ['a' => 'Mumbai'], [1], new PriceRule(PriceRule::TYPED), $usd, [1 => '12.00']);
+        $this->assertFalse($low->ok(), 'USD 12.00 is below a cost of USD 12.0048');
+        $ok = Quote::make('VPS 4', ['a' => [1 => 100040]], ['a' => 'Mumbai'], [1], new PriceRule(PriceRule::TYPED), $usd, [1 => '12.01']);
+        $this->assertTrue($ok->ok());
+        $this->assertSame(3, Money::divUp(7, 3));
+        $this->assertSame(2, Money::divUp(6, 3));
+    }
+
     public function testWithNoRatePricesNeedTheHostsOwnCheck(): void
     {
         $eur = PriceContext::from('INR', 3, self::CURRENCIES);

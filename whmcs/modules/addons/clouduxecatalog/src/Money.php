@@ -44,6 +44,18 @@ final class Money
         return $r >= $den - $r ? $q + 1 : $q;
     }
 
+    /**
+     * $num / $den, rounded up: for an estimate that must never come out below the true amount (a cost converted with
+     * WHMCS's rates). Both must be zero or more; $den above zero.
+     */
+    public static function divUp(int $num, int $den): int
+    {
+        if ($num < 0 || $den <= 0) {
+            throw new \InvalidArgumentException('divUp takes a non-negative numerator and a positive denominator.');
+        }
+        return intdiv($num, $den) + ($num % $den > 0 ? 1 : 0);
+    }
+
     /** $a * $b, refusing a result that would overflow. */
     public static function mul(int $a, int $b): int
     {

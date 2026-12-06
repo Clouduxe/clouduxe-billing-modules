@@ -70,8 +70,8 @@ final class PriceContext
     }
 
     /**
-     * A cost in the WHMCS currency: itself for the same currency, else an estimate from WHMCS's rates (rounded half up),
-     * or null with no rate.
+     * A cost in the WHMCS currency: itself for the same currency, else an estimate from WHMCS's rates, rounded up so
+     * the below-cost guard never lets a price through by a fraction of a minor unit; null with no rate.
      */
     public function costInSellCurrency(int $cost): ?int
     {
@@ -85,6 +85,6 @@ final class PriceContext
         // currency differ by their decimals.
         $num = Money::mul(Money::mul($cost, $this->sellRate), Money::unit($this->sellCurrency));
         $den = Money::mul($this->costRate, Money::unit($this->costCurrency));
-        return Money::divHalfUp($num, $den);
+        return Money::divUp($num, $den);
     }
 }

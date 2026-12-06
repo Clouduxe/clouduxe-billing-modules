@@ -753,6 +753,7 @@ final class Builder
      */
     private function finish(int $pid, array $p, array $prepared, int $now, string $success): array
     {
+        $opened = false;
         try {
             $ctx = $prepared['context'];
             $this->options($pid, $p, $ctx, true);
@@ -764,9 +765,10 @@ final class Builder
                 $this->store->setProductPricing($pid, $c['id'], $c['id'] === $ctx->sellCurrencyId ? $this->stored($p['base'], $ctx) : self::off());
             }
             $this->store->openProduct($pid);
+            $opened = true;
             $this->store->saveMapping($this->serverId, $p['sizeKey'], $this->record($p, $prepared, $pid, $now) + ['complete' => true]);
         } catch (\Throwable $e) {
-            return self::halfDone($pid, $p, $e);
+            return self::halfDone($pid, $p, $e, $opened);
         } finally {
             $this->store->unlock($this->serverId, $p['sizeKey'], $now);
         }
@@ -792,8 +794,12 @@ final class Builder
         return $work();
     }
 
-    private static function halfDone(int $pid, array $p, \Throwable $e): array
+    /** @param bool $opened whether the product was already opened for orders when it stopped */
+    private static function halfDone(int $pid, array $p, \Throwable $e, bool $opened = false): array
     {
+        if ($opened) {
+            return ['level' => 'danger', 'text' => 'Product #' . $pid . ' (' . $p['name'] . ') is set up and open for orders at the prices shown, but recording it as complete stopped: ' . self::why($e) . '. Run Create again to record it: it will not make a second product.'];
+        }
         return ['level' => 'danger', 'text' => 'Product #' . $pid . ' (' . $p['name'] . ') was made, but setting it up stopped: ' . self::why($e) . '. It cannot be ordered: it stays hidden and not for sale. Run Create again to finish it: it will not make a second product.'];
     }
 

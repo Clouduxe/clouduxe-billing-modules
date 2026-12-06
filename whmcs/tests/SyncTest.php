@@ -110,6 +110,29 @@ final class SyncTest extends TestCase
         $this->assertSame(130000, $this->store->mapping(1, 'vps-nvme-4')['cost']['vps-nvme-4-mumbai'][1], 'today\'s cost is recorded');
     }
 
+    public function testARepriceThatStopsPartWayChangesNoPriceOfThatProduct(): void
+    {
+        $dearer = $this->catalog(['vps-nvme-4-mumbai' => CatalogFixtures::plan('vps-nvme-4-mumbai', 'vps', 'VPS NVMe 4', 'mumbai', [1 => 130000, 12 => 1100000])]);
+        $sync = new Sync($this->store);
+        $preview = $sync->repricePreview($dearer, 1, [$this->pid]);
+        $before = $this->store->pricing;
+        $row = $this->store->mapping(1, 'vps-nvme-4');
+        // The product's own price is written, then the second region's extra fails.
+        $this->store->calls = [];
+        $this->store->failAt = ['setSubOptionPricing' => 2];
+        $messages = $sync->applyReprice($preview, 1, $this->store->now + 60);
+        $this->assertSame(1, $this->store->calls['setProductPricing'], 'the product price had been written');
+        $this->assertSame('danger', $messages[0]['level']);
+        $this->assertStringContainsString('were not saved', $messages[0]['text']);
+        $this->assertSame($before, $this->store->pricing, 'every price of the product is as it was');
+        $this->assertSame($row, $this->store->mapping(1, 'vps-nvme-4'), 'the recorded cost is as it was');
+        $this->assertSame(1, $this->store->rollbacks);
+
+        $this->store->failAt = [];
+        $this->assertSame('success', $sync->applyReprice($preview, 1, $this->store->now + 60)[0]['level'], 'a second try writes it all');
+        $this->assertSame('1440.00', $this->store->productPricing($this->pid, 1)[1]);
+    }
+
     public function testTypedProductsAreNotRepriced(): void
     {
         $this->store->saveMapping(1, 'vps-nvme-4', ['rule' => ['mode' => 'typed']]);

@@ -807,26 +807,31 @@ final class Builder
         $pid = (int) $p['existing']['productId'];
         $ctx = $prepared['context'];
         try {
-            $added = $this->options($pid, $p, $ctx, false);
-            if ($p['writeBase']) {
-                // The product's own price last, after every region's extra.
-                $this->store->setProductPricing($pid, $ctx->sellCurrencyId, $this->stored($p['base'], $ctx));
-            }
-            $row = $this->store->mapping($this->serverId, $p['sizeKey']) ?? [];
-            $planIds = (is_array($row['planIds'] ?? null) ? $row['planIds'] : []) + $p['planIds'];
-            $cost = is_array($row['cost'] ?? null) ? $row['cost'] : [];
-            foreach ($p['costs'] as $planId => $byMonths) {
-                if ($s->updatePrices || in_array($planId, $p['newPlans'], true)) {
-                    $cost[$planId] = $byMonths;
+            // One transaction: new regions with their prices, every region's extra and the product's own price land
+            // together, so customers never see a mix of old and new prices, or a new region without its price.
+            $added = $this->store->transaction(function () use ($pid, $p, $prepared, $s, $ctx, $now): array {
+                $added = $this->options($pid, $p, $ctx, false);
+                if ($p['writeBase']) {
+                    // The product's own price last, after every region's extra.
+                    $this->store->setProductPricing($pid, $ctx->sellCurrencyId, $this->stored($p['base'], $ctx));
                 }
-            }
-            $fields = ['planIds' => $planIds, 'cost' => $cost, 'updatedAt' => $now];
-            if ($s->updatePrices) {
-                $fields['rule'] = $prepared['rule']->toArray();
-            }
-            $this->store->saveMapping($this->serverId, $p['sizeKey'], $fields);
+                $row = $this->store->mapping($this->serverId, $p['sizeKey']) ?? [];
+                $planIds = (is_array($row['planIds'] ?? null) ? $row['planIds'] : []) + $p['planIds'];
+                $cost = is_array($row['cost'] ?? null) ? $row['cost'] : [];
+                foreach ($p['costs'] as $planId => $byMonths) {
+                    if ($s->updatePrices || in_array($planId, $p['newPlans'], true)) {
+                        $cost[$planId] = $byMonths;
+                    }
+                }
+                $fields = ['planIds' => $planIds, 'cost' => $cost, 'updatedAt' => $now];
+                if ($s->updatePrices) {
+                    $fields['rule'] = $prepared['rule']->toArray();
+                }
+                $this->store->saveMapping($this->serverId, $p['sizeKey'], $fields);
+                return $added;
+            });
         } catch (\Throwable $e) {
-            return ['level' => 'danger', 'text' => $p['name'] . ' (product #' . $pid . ') was not fully updated: ' . self::why($e) . '. Check it in Sync, then run Create again.'];
+            return ['level' => 'danger', 'text' => $p['name'] . ' (product #' . $pid . ') was not updated: ' . self::why($e) . '. Nothing was changed on it; run Create again.'];
         } finally {
             $this->store->unlock($this->serverId, $p['sizeKey'], $now);
         }

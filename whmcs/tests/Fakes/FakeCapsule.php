@@ -11,6 +11,7 @@ declare(strict_types=1);
 
 namespace WHMCS\Database {
 
+    use Clouduxe\BillingModules\Whmcs\Tests\Fakes\FakeConnection;
     use Clouduxe\BillingModules\Whmcs\Tests\Fakes\FakeDb;
     use Clouduxe\BillingModules\Whmcs\Tests\Fakes\FakeQuery;
     use Clouduxe\BillingModules\Whmcs\Tests\Fakes\FakeSchema;
@@ -26,6 +27,11 @@ namespace WHMCS\Database {
             public static function schema(): FakeSchema
             {
                 return new FakeSchema(FakeDb::$current);
+            }
+
+            public static function connection(): FakeConnection
+            {
+                return new FakeConnection(FakeDb::$current);
             }
         }
     }
@@ -79,6 +85,27 @@ namespace Clouduxe\BillingModules\Whmcs\Tests\Fakes {
                 }
             }
             return null;
+        }
+    }
+
+    /** Laravel's connection()->transaction(): the closure's writes are undone when it throws, and the error passed on. */
+    final class FakeConnection
+    {
+        public function __construct(private readonly FakeDb $db)
+        {
+        }
+
+        public function transaction(\Closure $work): mixed
+        {
+            $rows = $this->db->rows;
+            $nextId = $this->db->nextId;
+            try {
+                return $work();
+            } catch (\Throwable $e) {
+                $this->db->rows = $rows;
+                $this->db->nextId = $nextId;
+                throw $e;
+            }
         }
     }
 

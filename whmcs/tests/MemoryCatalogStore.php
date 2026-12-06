@@ -366,6 +366,30 @@ final class MemoryCatalogStore implements Store
         return $this->readPricing('configoptions:' . $subId . ':' . $currencyId);
     }
 
+    /** @var int transactions that ended in a rollback */
+    public int $rollbacks = 0;
+
+    private const TABLES = ['cache', 'catalog', 'productGroups', 'serverGroupsByServer', 'products', 'pricing', 'configGroups', 'configLinks', 'options', 'subs', 'customFields', 'nextId', 'nextRowId'];
+
+    /** Like a database transaction: when $work throws, every table is put back as it was before it began. */
+    public function transaction(\Closure $work): mixed
+    {
+        $this->hit(__FUNCTION__);
+        $before = [];
+        foreach (self::TABLES as $t) {
+            $before[$t] = $this->{$t};
+        }
+        try {
+            return $work();
+        } catch (\Throwable $e) {
+            foreach ($before as $t => $v) {
+                $this->{$t} = $v;
+            }
+            $this->rollbacks++;
+            throw $e;
+        }
+    }
+
     /** As WhmcsCatalogStore writes tblpricing: every cycle, a new row's setup fees 0.00, an existing row's kept. */
     private function writePricing(string $key, array $prices, string $off): void
     {

@@ -434,6 +434,11 @@ final class WhmcsCatalogStore implements Store
         return $this->readPricing('configoptions', $subId, $currencyId);
     }
 
+    public function transaction(\Closure $work): mixed
+    {
+        return Capsule::connection()->transaction($work);
+    }
+
     // ---------------------------------------------------------------------------------------------------------------
 
     /**

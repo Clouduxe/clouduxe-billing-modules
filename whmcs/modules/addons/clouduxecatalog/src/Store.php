@@ -29,6 +29,9 @@ interface Store
      * type, planIds (region => plan id), currency (Clouduxe), currencyId (WHMCS), cost (plan id => months => minor
      * units), rule, claimedAt (the time a request took the row to work on it, 0 when free), complete (true once the
      * product's prices and options are all written and it is shown).
+     *
+     * Rows of server 0 are claims Builder holds while it makes a product group or a server group (productId always
+     * 0); they never belong to a WHMCS server, so mappings() never lists them.
      */
     public function mapping(int $serverId, string $sizeKey): ?array;
 
@@ -153,4 +156,15 @@ interface Store
 
     /** @return array<int, ?string> months => price for every cycle; empty with no pricing row */
     public function subOptionPricing(int $subId, int $currencyId): array;
+
+    /**
+     * Runs $work in one database transaction: every write in it lands together, or none does when it throws (the
+     * exception is passed on). Used for a product's price writes, so customers never see some prices changed and
+     * others not.
+     *
+     * @template T
+     * @param \Closure(): T $work
+     * @return T
+     */
+    public function transaction(\Closure $work): mixed;
 }

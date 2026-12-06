@@ -360,6 +360,46 @@ final class CatalogSafetyTest extends TestCase
         $this->assertSame('499.00', $this->store->pricing['product:' . $pid . ':1']['setup'][1]);
     }
 
+    public function testAPriceUpdateThatStopsPartWayChangesNoPrice(): void
+    {
+        $cat = new Catalog(CatalogFixtures::plans());
+        $this->build($this->selection(), $cat);
+        $pid = (int) array_key_first($this->store->products);
+        $before = $this->store->pricing;
+        $row = $this->store->mapping(1, 'vps-nvme-4');
+        // Mumbai's extra is written, then Singapore's fails, before the product's own price.
+        $this->store->calls = [];
+        $this->store->failAt = ['setSubOptionPricing' => 2];
+        $run = $this->build($this->selection(['cx_markup' => '25', 'cx_update_prices' => '1']), $cat);
+        $this->assertSame('danger', $run['messages'][0]['level']);
+        $this->assertStringContainsString('Nothing was changed on it', $run['messages'][0]['text']);
+        $this->assertSame($before, $this->store->pricing, 'no region and no cycle shows a new price');
+        $this->assertSame($row['cost'], $this->store->mapping(1, 'vps-nvme-4')['cost']);
+        $this->assertSame(0, $this->store->mapping(1, 'vps-nvme-4')['claimedAt'], 'the row is free again');
+        $this->assertTrue($this->store->orderable($pid), 'still on sale at its old prices');
+    }
+
+    public function testANewRegionIsNeverAddedWithoutItsPrice(): void
+    {
+        $cat = new Catalog(CatalogFixtures::plans());
+        $this->build($this->selection(['cx_regions' => ['vps-nvme-4' => ['vps-nvme-4-mumbai']]]), $cat);
+        $pid = (int) array_key_first($this->store->products);
+        $before = $this->store->pricing;
+        // Singapore's entry is made, then writing its price fails.
+        $this->store->calls = [];
+        $this->store->failAt = ['setSubOptionPricing' => 1];
+        $run = $this->build($this->selection(), $cat);
+        $this->assertSame(1, $this->store->calls['createSubOption']);
+        $this->assertSame('danger', $run['messages'][0]['level']);
+        $this->assertNull($this->store->subId($pid, 'vps-nvme-4-singapore'), 'the entry is gone with its price');
+        $this->assertCount(1, $this->store->optionEntries($pid, 'Plan'));
+        $this->assertSame($before, $this->store->pricing);
+
+        $this->store->failAt = [];
+        $this->assertSame('success', $this->build($this->selection(), $cat)['messages'][0]['level']);
+        $this->assertSame('240.00', $this->store->subOptionPricing($this->store->subId($pid, 'vps-nvme-4-singapore'), 1)[1]);
+    }
+
     public function testAProxyNeedsAProfileFromItsOwnList(): void
     {
         $base = ['cx_regions' => ['proxy-game' => ['proxy-game']], 'cx_cycles' => ['1'], 'cx_ports' => ['proxy-game' => 'udp:27015']];

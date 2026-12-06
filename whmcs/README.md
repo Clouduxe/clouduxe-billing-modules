@@ -102,7 +102,8 @@ Running it again for a size that already has a product adds missing regions and 
 the product's live price on every cycle the product is sold on, so it is never below its own cost; a region with no
 Clouduxe price on one of those cycles is refused. Prices change only if you tick "Update prices on products that
 already exist": then every region on the product is priced again for the ticked cycles, and the other cycles keep their
-prices. The preview shows what your customers will pay.
+prices. The preview shows what your customers will pay. A product's price changes (and a new region with its price)
+are written in one database transaction, here and in Sync, so customers never see some prices changed and others not.
 
 Prices go in the WHMCS currency you pick. Your other WHMCS currencies get the new products switched off (WHMCS's -1.00)
 until you set their prices on the product's Pricing tab. If you switch another currency on, set each region's extra on

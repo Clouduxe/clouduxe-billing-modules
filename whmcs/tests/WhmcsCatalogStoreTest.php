@@ -176,6 +176,28 @@ final class WhmcsCatalogStoreTest extends TestCase
         $this->assertNull((new WhmcsCatalogStore())->orphanProduct($m(3, 300), $plans, [5]));
     }
 
+    public function testATransactionLandsWholeOrNotAtAll(): void
+    {
+        $this->store->setProductPricing(9, 1, [1 => '1200.00']);
+        $before = $this->db->rows['tblpricing'];
+        try {
+            $this->store->transaction(function (): void {
+                $this->store->setProductPricing(9, 1, [1 => '1.00']);
+                $this->store->setSubOptionPricing(30, 1, [1 => '5.00']);
+                throw new \RuntimeException('database went away');
+            });
+            $this->fail('the failure is passed on');
+        } catch (\RuntimeException $e) {
+            $this->assertSame('database went away', $e->getMessage());
+        }
+        $this->assertSame($before, $this->db->rows['tblpricing'], 'nothing written in it stays');
+        $this->assertSame('ok', $this->store->transaction(function (): string {
+            $this->store->setProductPricing(9, 1, [1 => '1300.00']);
+            return 'ok';
+        }));
+        $this->assertSame('1300.00', $this->store->productPricing(9, 1)[1]);
+    }
+
     public function testForgettingACachePrefixIsExact(): void
     {
         $this->store->cachePut('api:1:plans', 'a', 300);

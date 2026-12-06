@@ -131,39 +131,52 @@ final class Sync
                 $messages[] = ['level' => 'info', 'text' => $item['name'] . ' (#' . $item['productId'] . ') was left as it is: ' . $item['skip']];
                 continue;
             }
-            $prices = array_fill_keys(OrderSpec::CYCLES, null);
-            foreach ($item['base'] as $months => $minor) {
-                $prices[$months] = Money::toStored($minor, $item['sellCurrency']);
-            }
-            // Cycles the product is not sold on stay as they are in WHMCS.
-            $current = $this->store->productPricing($item['productId'], $item['currencyId']);
-            foreach ($prices as $months => $v) {
-                if ($v === null) {
-                    $prices[$months] = $current[$months] ?? null;
-                }
-            }
-            $this->store->setProductPricing($item['productId'], $item['currencyId'], $prices);
-            foreach ($this->planSubs($item['productId']) as $planId => $sub) {
-                if (!isset($item['delta'][$planId])) {
-                    continue;
-                }
-                $delta = $this->store->subOptionPricing($sub['id'], $item['currencyId']);
-                foreach ($item['delta'][$planId] as $months => $minor) {
-                    $delta[$months] = Money::toStored($minor, $item['sellCurrency']);
-                }
-                $full = array_fill_keys(OrderSpec::CYCLES, '0.00');
-                foreach ($delta as $months => $v) {
-                    $full[$months] = $v ?? '0.00';
-                }
-                $this->store->setSubOptionPricing($sub['id'], $item['currencyId'], $full);
-            }
-            $row = $this->store->mapping($serverId, $item['sizeKey']);
-            if ($row !== null && (int) $row['productId'] === $item['productId']) {
-                $this->store->saveMapping($serverId, $item['sizeKey'], ['cost' => $item['cost'], 'updatedAt' => $now]);
+            try {
+                // One transaction per product: its own price and every region's extra change together, or not at all.
+                $this->store->transaction(fn () => $this->writeReprice($item, $serverId, $now));
+            } catch (\Throwable $e) {
+                $why = $e instanceof PricingError ? rtrim($e->getMessage(), '.') : 'WHMCS refused a change (' . get_class($e) . ')';
+                $messages[] = ['level' => 'danger', 'text' => 'New prices for ' . $item['name'] . ' (#' . $item['productId'] . ') were not saved: ' . $why . '. Its prices are as they were; try again.'];
+                continue;
             }
             $messages[] = ['level' => 'success', 'text' => 'New prices saved for ' . $item['name'] . ' (#' . $item['productId'] . ').'];
         }
         return $messages;
+    }
+
+    /** One product of a reprice preview: its own price, each region's extra, and today's costs on its row. */
+    private function writeReprice(array $item, int $serverId, int $now): void
+    {
+        $prices = array_fill_keys(OrderSpec::CYCLES, null);
+        foreach ($item['base'] as $months => $minor) {
+            $prices[$months] = Money::toStored($minor, $item['sellCurrency']);
+        }
+        // Cycles the product is not sold on stay as they are in WHMCS.
+        $current = $this->store->productPricing($item['productId'], $item['currencyId']);
+        foreach ($prices as $months => $v) {
+            if ($v === null) {
+                $prices[$months] = $current[$months] ?? null;
+            }
+        }
+        $this->store->setProductPricing($item['productId'], $item['currencyId'], $prices);
+        foreach ($this->planSubs($item['productId']) as $planId => $sub) {
+            if (!isset($item['delta'][$planId])) {
+                continue;
+            }
+            $delta = $this->store->subOptionPricing($sub['id'], $item['currencyId']);
+            foreach ($item['delta'][$planId] as $months => $minor) {
+                $delta[$months] = Money::toStored($minor, $item['sellCurrency']);
+            }
+            $full = array_fill_keys(OrderSpec::CYCLES, '0.00');
+            foreach ($delta as $months => $v) {
+                $full[$months] = $v ?? '0.00';
+            }
+            $this->store->setSubOptionPricing($sub['id'], $item['currencyId'], $full);
+        }
+        $row = $this->store->mapping($serverId, $item['sizeKey']);
+        if ($row !== null && (int) $row['productId'] === $item['productId']) {
+            $this->store->saveMapping($serverId, $item['sizeKey'], ['cost' => $item['cost'], 'updatedAt' => $now]);
+        }
     }
 
     /**

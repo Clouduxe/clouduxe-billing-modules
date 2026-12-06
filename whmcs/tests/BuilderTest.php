@@ -240,6 +240,89 @@ final class BuilderTest extends TestCase
         $this->assertCount(1, $groups);
     }
 
+    public function testTwoCreatesRacingForANewGroupShareOneGroupAndOneServerGroup(): void
+    {
+        $this->store->serverGroupsByServer = [];
+        $new = ['cx_group' => '0', 'cx_group_name' => 'Clouduxe VPS', 'cx_server_group' => '0'];
+        $sa = $this->selection($new + ['cx_regions' => ['vps-nvme-4' => ['vps-nvme-4-mumbai']]]);
+        $sb = $this->selection(['cx_group_name' => ' clouduxe   vps '] + $new + ['cx_regions' => ['vps-nvme-2' => ['vps-nvme-2-mumbai']], 'cx_images' => ['ubuntu-24.04']]);
+        // Both requests prepare while neither group exists, then A runs to the end before B applies.
+        $a = $this->builder()->prepare($sa, $this->catalog());
+        $b = $this->builder()->prepare($sb, $this->catalog());
+        $this->assertSame([0, 0, 0, 0], [$a['group']['id'], $a['serverGroup']['id'], $b['group']['id'], $b['serverGroup']['id']]);
+        $this->assertSame('success', $this->builder()->apply($a, $sa, $this->store->now)[0]['level']);
+        $msg = $this->builder()->apply($b, $sb, $this->store->now + 1);
+        $this->assertSame('success', $msg[0]['level'], $msg[0]['text']);
+
+        $this->assertCount(2, $this->store->productGroups, 'one new product group, not two');
+        $this->assertCount(1, $this->store->serverGroupsByServer[1], 'one new server group, not two');
+        $this->assertCount(2, $this->store->products);
+        $this->assertCount(1, array_unique(array_column($this->store->products, 'groupId')), 'B used the group A made');
+        $this->assertCount(1, array_unique(array_column($this->store->products, 'serverGroupId')));
+        $this->assertNull($this->store->mapping(0, Builder::groupClaimKey('Clouduxe VPS')), 'the group claim is freed');
+        $this->assertNull($this->store->mapping(0, Builder::serverGroupClaimKey(1)));
+        $this->assertSame(Builder::groupClaimKey('Clouduxe VPS'), Builder::groupClaimKey(' clouduxe   VPS '), 'one claim for one name');
+        $this->assertSame(Builder::groupClaimKey('R&D'), Builder::groupClaimKey('r&amp;d'));
+        $this->assertLessThanOrEqual(100, strlen(Builder::groupClaimKey(str_repeat('x', 100))), 'fits size_key');
+    }
+
+    public function testACreateThatFindsTheGroupClaimHeldRefusesAndMakesNothing(): void
+    {
+        $this->store->serverGroupsByServer = [];
+        $s = $this->selection(['cx_group' => '0', 'cx_group_name' => 'Clouduxe VPS', 'cx_server_group' => '0']);
+        $prepared = $this->builder()->prepare($s, $this->catalog());
+        // Another request is making this group right now.
+        $this->assertTrue($this->store->claim(0, Builder::groupClaimKey('clouduxe vps'), 'group', $this->store->now - 5));
+        $msg = $this->builder()->apply($prepared, $s, $this->store->now);
+        $this->assertSame('warning', $msg[0]['level']);
+        $this->assertStringContainsString('another Create is making the product group "Clouduxe VPS" right now', $msg[0]['text']);
+        $this->assertCount(1, $this->store->productGroups, 'no group made');
+        $this->assertSame([], $this->store->serverGroupsByServer, 'no server group made');
+        $this->assertSame([], $this->store->products);
+        $this->assertNull($this->store->mapping(1, 'vps-nvme-4'), 'no size was claimed');
+
+        // The same for the server group.
+        $this->store->catalog = [];
+        $this->assertTrue($this->store->claim(0, Builder::serverGroupClaimKey(1), 'group', $this->store->now - 5));
+        $msg = $this->builder()->apply($prepared, $s, $this->store->now);
+        $this->assertStringContainsString('another Create is making the server group', $msg[0]['text']);
+        $this->assertSame([], $this->store->serverGroupsByServer);
+        $this->assertSame([], $this->store->products);
+
+        // A claim left by a request that stopped is taken over.
+        $this->store->catalog[array_key_first($this->store->catalog)]['claimedAt'] = $this->store->now - Builder::CLAIM_SECONDS - 1;
+        $msg = $this->builder()->apply($prepared, $s, $this->store->now);
+        $this->assertSame('success', $msg[0]['level'], $msg[0]['text']);
+        $this->assertCount(1, $this->store->serverGroupsByServer[1]);
+        $this->assertSame([], array_filter($this->store->catalog, static fn (array $r): bool => $r['serverId'] === 0), 'every group claim is freed');
+    }
+
+    public function testAGroupMadeByAStoppedRequestIsFoundNotMadeAgain(): void
+    {
+        $s = $this->selection(['cx_group' => '0', 'cx_group_name' => 'Clouduxe VPS']);
+        $prepared = $this->builder()->prepare($s, $this->catalog());
+        // A request made the group, then stopped before freeing its claim.
+        $this->store->productGroups[] = ['id' => 60, 'name' => 'Clouduxe VPS'];
+        $this->store->claim(0, Builder::groupClaimKey('Clouduxe VPS'), 'group', $this->store->now - Builder::CLAIM_SECONDS - 1);
+        $msg = $this->builder()->apply($prepared, $s, $this->store->now);
+        $this->assertSame('success', $msg[0]['level'], $msg[0]['text']);
+        $this->assertCount(2, $this->store->productGroups);
+        $this->assertSame(60, $this->store->products[array_key_first($this->store->products)]['groupId']);
+    }
+
+    public function testASizeMadeByAnotherRequestSinceThePreviewIsLeftAlone(): void
+    {
+        $s = $this->selection();
+        $stale = $this->builder()->prepare($s, $this->catalog());
+        $this->build();
+        $pid = (int) array_key_first($this->store->products);
+        $msg = $this->builder()->apply($stale, $s, $this->store->now + 1);
+        $this->assertSame('warning', $msg[0]['level']);
+        $this->assertStringContainsString('by another request since the preview', $msg[0]['text']);
+        $this->assertCount(1, $this->store->products, 'no second product');
+        $this->assertSame($pid, $this->store->mapping(1, 'vps-nvme-4')['productId'], 'the first product stays recorded');
+    }
+
     public function testAProxyGetsItsProfilePortsAndOriginFields(): void
     {
         $s = $this->selection(['cx_regions' => ['proxy-game' => ['proxy-game']], 'cx_cycles' => ['1'], 'cx_profile' => ['proxy-game' => 'game'], 'cx_ports' => ['proxy-game' => 'udp:27015-27030']]);

@@ -128,7 +128,16 @@ final class Builder
     {
         $messages = [];
         $resolved = ['group' => $prepared['group']['id'], 'serverGroup' => $prepared['serverGroup']['id']];
+        $groupsRefused = null;
+        if (in_array(self::NEW, array_column($prepared['products'], 'mode'), true)) {
+            // Both groups are found or made once, before any size is claimed, each under its own claim row.
+            $groupsRefused = $this->resolveGroups($prepared, $now, $resolved);
+        }
         foreach ($prepared['products'] as $p) {
+            if ($p['mode'] === self::NEW && $groupsRefused !== null) {
+                $messages[] = ['level' => 'warning', 'text' => $p['name'] . ' was not created: ' . $groupsRefused];
+                continue;
+            }
             try {
                 $messages[] = match ($p['mode']) {
                     self::NEW => $this->create($p, $prepared, $now, $resolved),
@@ -572,8 +581,86 @@ final class Builder
     // ---------------------------------------------------------------------------------------------------------------
     // Create
 
+    /** The claim row's key while a new product group with this name is made (rows of server 0 hold group claims). */
+    public static function groupClaimKey(string $name): string
+    {
+        return 'group:' . substr(hash('sha256', self::groupKey($name)), 0, 40);
+    }
+
+    /** The claim row's key while the server group of a Clouduxe server is made. */
+    public static function serverGroupClaimKey(int $serverId): string
+    {
+        return 'servergroup:' . $serverId;
+    }
+
+    /**
+     * Finds or makes the product group and the server group a prepared selection needs, writing their ids into
+     * $resolved. Answers null when both are ready, or why nothing new can be created now.
+     *
+     * @param array{group: int, serverGroup: int} $resolved
+     */
+    private function resolveGroups(array $prepared, int $now, array &$resolved): ?string
+    {
+        if ($resolved['group'] === 0) {
+            $name = $prepared['group']['name'];
+            $id = $this->resolveGroup(self::groupClaimKey($name), $now, fn (): ?int => $this->findProductGroup($name)['id'] ?? null, fn (): int => $this->store->createProductGroup($name), 'the product group "' . $name . '"');
+            if (is_string($id)) {
+                return $id;
+            }
+            $resolved['group'] = $id;
+        }
+        if ($resolved['serverGroup'] === 0) {
+            $id = $this->resolveGroup(self::serverGroupClaimKey($this->serverId), $now, fn (): ?int => $this->store->serverGroups($this->serverId)[0]['id'] ?? null, fn (): int => $this->store->createServerGroup($this->serverId, $prepared['serverGroup']['name']), 'the server group for this Clouduxe server');
+            if (is_string($id)) {
+                return $id;
+            }
+            $resolved['serverGroup'] = $id;
+        }
+        return null;
+    }
+
+    /**
+     * One group: the one WHMCS has now, or made under a claim row in mod_clouduxe_catalog (server 0, $key, unique like
+     * every row there), so two requests never both make it. A request that finds the claim held refuses; one that
+     * wins the claim looks again before it makes the group, then frees the claim. A claim older than CLAIM_SECONDS is
+     * a request that stopped: whatever it made is found by $find, and the claim is taken over.
+     *
+     * @param \Closure(): ?int $find
+     * @param \Closure(): int  $make
+     * @return int|string the group id, or why it cannot be had now
+     */
+    private function resolveGroup(string $key, int $now, \Closure $find, \Closure $make, string $what): int|string
+    {
+        $busy = 'another Create is making ' . $what . ' right now. Reload this page in a minute and run Create again; nothing is made twice.';
+        $id = $find();
+        if ($id !== null && $id > 0) {
+            return $id;
+        }
+        $row = $this->store->mapping(0, $key);
+        if ($row !== null) {
+            $seen = (int) $row['claimedAt'];
+            if ($now - $seen < self::CLAIM_SECONDS || !$this->store->releaseClaim(0, $key, $seen)) {
+                return $busy;
+            }
+        }
+        if (!$this->store->claim(0, $key, 'group', $now)) {
+            return $busy;
+        }
+        try {
+            $id = $find();
+            if ($id === null || $id <= 0) {
+                $id = $make();
+            }
+        } catch (\Throwable $e) {
+            return $what . ' could not be made: ' . self::why($e) . '. Nothing was created; fix this and run Create again.';
+        } finally {
+            $this->store->releaseClaim(0, $key, $now);
+        }
+        return $id;
+    }
+
     /** @param array{group: int, serverGroup: int} $resolved */
-    private function create(array $p, array $prepared, int $now, array &$resolved): array
+    private function create(array $p, array $prepared, int $now, array $resolved): array
     {
         $key = $p['sizeKey'];
         $busy = ['level' => 'warning', 'text' => $p['name'] . ' is being set up by another request right now. Reload this page in a few minutes.'];
@@ -601,6 +688,10 @@ final class Builder
                     return $busy;
                 }
             } else {
+                if ($this->store->product($pid) !== null) {
+                    // Another request made and recorded this size after this one's preview.
+                    return ['level' => 'warning', 'text' => $p['name'] . ' was made as product #' . $pid . ' by another request since the preview, so nothing was done to it. Preview again.'];
+                }
                 // The recorded product was deleted in WHMCS (prepare found no product).
                 if (!$this->store->releaseMapping($this->serverId, $key, $pid)) {
                     return $busy;
@@ -618,12 +709,6 @@ final class Builder
         $pid = 0;
         $recorded = false;
         try {
-            if ($resolved['group'] === 0) {
-                $resolved['group'] = $this->store->createProductGroup($prepared['group']['name']);
-            }
-            if ($resolved['serverGroup'] === 0) {
-                $resolved['serverGroup'] = $this->store->createServerGroup($this->serverId, $prepared['serverGroup']['name']);
-            }
             $this->store->addProduct([
                 'name' => $p['name'],
                 'description' => $p['description'],

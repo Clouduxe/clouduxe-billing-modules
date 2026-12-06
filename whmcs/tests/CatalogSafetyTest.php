@@ -239,6 +239,20 @@ final class CatalogSafetyTest extends TestCase
         $this->assertTrue($this->store->orderable($pid), 'the message matches what customers see');
         $this->assertFalse($this->store->mapping(1, 'vps-nvme-4')['complete']);
 
+        // A retry that stops before it reaches openProduct: the product is still on sale from the first run, and its
+        // live prices are not left half rewritten.
+        $before = $this->store->pricing;
+        $this->store->calls = [];
+        $this->store->failAt = ['setSubOptionPricing' => 1];
+        $stopped = $this->build($this->selection(), $cat);
+        $this->assertArrayNotHasKey('openProduct', $this->store->calls);
+        $this->assertSame('danger', $stopped['messages'][0]['level']);
+        $this->assertStringContainsString('open for orders', $stopped['messages'][0]['text']);
+        $this->assertStringNotContainsString('cannot be ordered', $stopped['messages'][0]['text']);
+        $this->assertTrue($this->store->orderable($pid));
+        $this->assertSame($before, $this->store->pricing, 'no price changed');
+
+        $this->store->failAt = [];
         $retry = $this->build($this->selection(), $cat);
         $this->assertSame('success', $retry['messages'][0]['level'], $retry['messages'][0]['text']);
         $this->assertTrue($this->store->mapping(1, 'vps-nvme-4')['complete']);

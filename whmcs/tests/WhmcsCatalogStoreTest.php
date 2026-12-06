@@ -114,7 +114,7 @@ final class WhmcsCatalogStoreTest extends TestCase
     public function testTheOrderBlockIsWrittenEvenWhenRecordingTheIdFails(): void
     {
         try {
-            $this->newProduct([1 => 'vps-nvme-4-mumbai'], static function (int $id): void {
+            $this->newProduct([1 => 'vps-nvme-4-mumbai', 24 => 'cxcatalog:4:1000'], static function (int $id): void {
                 throw new \RuntimeException('database went away');
             });
             $this->fail('the failure is passed on');
@@ -124,6 +124,7 @@ final class WhmcsCatalogStoreTest extends TestCase
         $row = $this->db->rows['tblproducts'][0];
         $this->assertSame([1, 1, 1, 0], [$row['hidden'], $row['retired'], $row['stockcontrol'], $row['qty']]);
         $this->assertSame('-1.00', $this->db->rows['tblpricing'][0]['annually']);
+        $this->assertSame('cxcatalog:4:1000', $row['configoption24'], 'the claim marker is written, so the next run can find this product');
     }
 
     public function testAPriceWriteKeepsTheSetupFeesOfAnExistingRow(): void

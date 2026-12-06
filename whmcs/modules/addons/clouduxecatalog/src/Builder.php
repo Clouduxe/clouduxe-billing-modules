@@ -755,15 +755,20 @@ final class Builder
     {
         $opened = false;
         try {
+            // A product an earlier run opened, then stopped before marking it complete, is already on sale.
+            $opened = ($this->store->product($pid)['hidden'] ?? true) === false;
             $ctx = $prepared['context'];
-            $this->options($pid, $p, $ctx, true);
-            if ($p['proxy']) {
-                $this->store->ensureCustomField($pid, 'Origin IP', 'The IPv4 address of your server with us that this proxy protects.');
-                $this->store->ensureCustomField($pid, 'Origin Port', 'The port on that server the proxy sends traffic to.');
-            }
-            foreach ($this->store->currencies() as $c) {
-                $this->store->setProductPricing($pid, $c['id'], $c['id'] === $ctx->sellCurrencyId ? $this->stored($p['base'], $ctx) : self::off());
-            }
+            // Options, fields and prices in one transaction: a product already on sale never shows a mix of prices.
+            $this->store->transaction(function () use ($pid, $p, $ctx): void {
+                $this->options($pid, $p, $ctx, true);
+                if ($p['proxy']) {
+                    $this->store->ensureCustomField($pid, 'Origin IP', 'The IPv4 address of your server with us that this proxy protects.');
+                    $this->store->ensureCustomField($pid, 'Origin Port', 'The port on that server the proxy sends traffic to.');
+                }
+                foreach ($this->store->currencies() as $c) {
+                    $this->store->setProductPricing($pid, $c['id'], $c['id'] === $ctx->sellCurrencyId ? $this->stored($p['base'], $ctx) : self::off());
+                }
+            });
             $this->store->openProduct($pid);
             $opened = true;
             $this->store->saveMapping($this->serverId, $p['sizeKey'], $this->record($p, $prepared, $pid, $now) + ['complete' => true]);
@@ -798,7 +803,7 @@ final class Builder
     private static function halfDone(int $pid, array $p, \Throwable $e, bool $opened = false): array
     {
         if ($opened) {
-            return ['level' => 'danger', 'text' => 'Product #' . $pid . ' (' . $p['name'] . ') is set up and open for orders at the prices shown, but recording it as complete stopped: ' . self::why($e) . '. Run Create again to record it: it will not make a second product.'];
+            return ['level' => 'danger', 'text' => 'Product #' . $pid . ' (' . $p['name'] . ') is open for orders, but finishing its setup stopped: ' . self::why($e) . '. Run Create again to finish it: it will not make a second product.'];
         }
         return ['level' => 'danger', 'text' => 'Product #' . $pid . ' (' . $p['name'] . ') was made, but setting it up stopped: ' . self::why($e) . '. It cannot be ordered: it stays hidden and not for sale. Run Create again to finish it: it will not make a second product.'];
     }

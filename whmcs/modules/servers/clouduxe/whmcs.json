@@ -1,0 +1,33 @@
+{
+    "schema": "1.0",
+    "type": "whmcs-servers",
+    "name": "clouduxe",
+    "license": "MIT",
+    "category": "provisioning",
+    "description": {
+        "name": "Clouduxe",
+        "tagline": "Sell Clouduxe VPS, Dedicated servers and DDoS-protected proxies from WHMCS.",
+        "long": "When a customer orders and pays, WHMCS orders the server on your Clouduxe account, paid from your Clouduxe wallet credit. Your customer sees the server's address, status and power controls in the client area. Suspend, unsuspend, terminate and plan changes run on Clouduxe automatically.",
+        "features": [
+            "Orders the server on Clouduxe when WHMCS sets up the service, and never orders twice on a retry",
+            "Suspend, unsuspend, terminate and plan upgrades follow the WHMCS service",
+            "Client area with status, IP addresses, traffic and power controls",
+            "Admin buttons for boot, restart, reinstall and root password reset",
+            "Daily sync of IP addresses and traffic into WHMCS"
+        ]
+    },
+    "logo": {
+        "filename": "logo.png"
+    },
+    "support": {
+        "homepage": "https://clouduxe.com/",
+        "learn_more": "https://github.com/Clouduxe/clouduxe-whmcs",
+        "docs_url": "https://github.com/Clouduxe/clouduxe-whmcs#readme"
+    },
+    "authors": [
+        {
+            "name": "Clouduxe",
+            "homepage": "https://clouduxe.com/"
+        }
+    ]
+}

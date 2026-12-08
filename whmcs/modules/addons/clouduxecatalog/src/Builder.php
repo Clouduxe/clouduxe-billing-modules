@@ -529,7 +529,7 @@ final class Builder
                     'marginBp' => $inSell === null ? null : Money::marginBasisPoints($sell, $inSell), 'below' => $below, 'kept' => false];
                 if ($below && !$rule->allowBelowCost) {
                     $p['problems'][] = $p['name'] . ', ' . $p['labels'][$planId] . ', ' . strtolower(Quote::cycleName($months)) . ': customers would pay ' . Money::show($sell, $ctx->sellCurrency)
-                        . ', below your cost of ' . Money::show($inSell, $ctx->sellCurrency) . '. Raise the price, or tick "Allow prices below cost".';
+                        . ', below your cost of ' . Money::show($inSell, $ctx->sellCurrency) . ' (excluding tax). Raise the price, or tick "Allow prices below cost".';
                 }
             }
             if ($quote !== null) {
@@ -586,7 +586,7 @@ final class Builder
         }
         if ($unpriced !== []) {
             $warning = $item === null
-                ? $p['labels'][$planId] . ' (' . $planId . ') is no longer a plan of this size in your Clouduxe catalog, so there is no Clouduxe price for the cycles you sell it on (' . implode(', ', $unpriced) . '). Its price stays as it is; remove it from the product\'s Plan option if you no longer sell it.'
+                ? $p['labels'][$planId] . ' (' . $planId . ') is not a plan of this size in your Clouduxe catalog, so there is no Clouduxe price for the cycles you sell it on (' . implode(', ', $unpriced) . '). Its price stays as it is; remove it from the product\'s Plan option if you do not sell it.'
                 : $p['labels'][$planId] . ': no Clouduxe price for ' . implode(', ', $unpriced) . ', which you sell, so its margin cannot be checked. Its price stays as it is. Switch that cycle off on the product, or check the plan in the Clouduxe panel.';
             if (!in_array($warning, $p['warnings'], true)) {
                 $p['warnings'][] = $warning;

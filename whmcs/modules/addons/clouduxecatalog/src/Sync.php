@@ -73,7 +73,8 @@ final class Sync
     public static function movedText(string $now, string $built): string
     {
         return 'The Clouduxe price is now in ' . $now . ', and this product was built in ' . $built . ', so its markup cannot be applied again. '
-            . 'Rebuild it: choose this size again on Setup and catalog and tick "Update prices on products that already exist", or set its prices by hand.';
+            . 'Rebuild it: choose this size again on Setup and catalog and tick "Update prices on products that already exist" (with "Type my prices" if the product is not priced in '
+            . $now . ', as a markup is never converted for you), or set its prices by hand.';
     }
 
     /**

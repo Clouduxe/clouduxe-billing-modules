@@ -417,7 +417,7 @@ final class View
             return $h . '<div class="alert alert-info">No products have been made from this page yet for this server.</div>';
         }
         if ($s['below'] > 0) {
-            $h .= '<div class="alert alert-danger">' . $s['below'] . ' product(s) now sell below your cost in at least one region or cycle.</div>';
+            $h .= '<div class="alert alert-danger">' . $s['below'] . ' product(s) now sell below your cost (excluding tax) in at least one region or cycle.</div>';
         }
         if ($s['currencyMoved'] > 0) {
             $h .= '<div class="alert alert-danger">' . $s['currencyMoved'] . ' product(s) were built in a currency Clouduxe no longer prices them in. Their markup cannot be applied again: rebuild them.</div>';
@@ -480,7 +480,7 @@ final class View
             }
             if ($e['lines'] !== []) {
                 $converted = array_filter($e['lines'], static fn (array $l): bool => $l['currency'] !== $e['currency']) !== [];
-                $b .= '<table class="table table-condensed"><thead><tr><th>Region</th><th>Cycle</th><th>Cost now (' . self::e($e['currency']) . ', excluding tax)</th><th>Cost when made</th>'
+                $b .= '<table class="table table-condensed"><thead><tr><th>Region</th><th>Cycle</th><th>Cost now (' . self::e($e['currency']) . ', excluding tax)</th><th>Cost when made (excluding tax)</th>'
                     . ($converted ? '<th>Cost in the price\'s currency (estimate, excluding tax)</th>' : '') . '<th>Customers pay</th><th>Margin (on cost excluding tax)</th></tr></thead><tbody>';
                 foreach ($e['lines'] as $l) {
                     $b .= '<tr' . ($l['below'] ? ' class="danger"' : '') . '><td>' . self::e($l['region']) . ($l['soldOut'] ? ' <span class="label label-warning">Sold out</span>' : '') . ($l['subHidden'] ? ' <span class="label label-default">Hidden</span>' : '')

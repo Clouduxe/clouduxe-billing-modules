@@ -102,7 +102,7 @@ final class Quote
                 $where = $label . ', ' . ($regionLabels[$planId] ?? $planId) . ', ' . strtolower(self::cycleName($months));
                 if ($below && !$rule->allowBelowCost) {
                     $q->problems[] = $where . ': the price ' . Money::show($sell[$planId], $ctx->sellCurrency) . ' is below your cost of ' . Money::show($inSell, $ctx->sellCurrency)
-                        . ($ctx->sameCurrency() ? '' : ' (estimated from your WHMCS exchange rates)') . '. Raise it, or tick "Allow prices below cost".';
+                        . ($ctx->sameCurrency() ? ' (excluding tax)' : ' (excluding tax, estimated from your WHMCS exchange rates)') . '. Raise it, or tick "Allow prices below cost".';
                 }
             }
         }

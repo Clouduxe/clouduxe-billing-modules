@@ -252,17 +252,68 @@ final class SyncTest extends TestCase
         $this->assertSame([$sg => 'Singapore'], $preview[0]['hideSubs']);
         $this->assertFalse($preview[0]['hideProduct']);
         $this->assertFalse($this->store->subs[$sg]['hidden'], 'a preview hides nothing');
-        $sync->applyHide($preview);
+        $sync->applyHide($preview, 1);
         $this->assertTrue($this->store->subs[$sg]['hidden']);
         $this->assertFalse($this->store->products[$this->pid]['hidden']);
+        $this->assertFalse($this->store->products[$this->pid]['stockcontrol'], 'hiding one region leaves the product\'s stock alone');
         $this->assertSame([], $sync->hidePreview($sgOut, 1, [$this->pid]), 'nothing left to hide');
 
         $allOut = $this->catalog([
             'vps-nvme-4-singapore' => CatalogFixtures::plan('vps-nvme-4-singapore', 'vps', 'VPS NVMe 4', 'singapore', [1 => 120000], false),
             'vps-nvme-4-mumbai' => CatalogFixtures::plan('vps-nvme-4-mumbai', 'vps', 'VPS NVMe 4', 'mumbai', [1 => 100000], false),
         ]);
-        $sync->applyHide($sync->hidePreview($allOut, 1, [$this->pid]));
+        $sync->applyHide($sync->hidePreview($allOut, 1, [$this->pid]), 1);
         $this->assertTrue($this->store->products[$this->pid]['hidden']);
         $this->assertSame([], $sync->hidePreview($allOut, 1, [999]), 'only ticked products');
+    }
+
+    public function testHidingAWholeProductStopsOrdersAndShowingItAgainPutsBackExactlyWhatItWas(): void
+    {
+        // The host keeps stock control on with 7 in stock.
+        $this->store->setProductStock($this->pid, true, 7);
+        $allOut = $this->catalog([
+            'vps-nvme-4-singapore' => CatalogFixtures::plan('vps-nvme-4-singapore', 'vps', 'VPS NVMe 4', 'singapore', [1 => 120000, 12 => 1300000], false),
+            'vps-nvme-4-mumbai' => CatalogFixtures::plan('vps-nvme-4-mumbai', 'vps', 'VPS NVMe 4', 'mumbai', [1 => 100000, 12 => 1100000], false),
+        ]);
+        $sync = new Sync($this->store);
+        $sync->applyHide($sync->hidePreview($allOut, 1, [$this->pid]), 1);
+        $p = $this->store->products[$this->pid];
+        $this->assertSame([true, true, 0], [$p['hidden'], $p['stockcontrol'], $p['qty']]);
+        $this->assertFalse($this->store->orderable($this->pid), 'not even by a direct link');
+        $this->assertSame(['hidden' => false, 'stockControl' => true, 'qty' => 7], $this->store->mapping(1, 'vps-nvme-4')['held']['product']);
+        $this->assertTrue($sync->report($allOut, 1)[0]['held']);
+
+        // Still sold out: nothing to show again.
+        $preview = $sync->restorePreview($allOut, 1, [$this->pid]);
+        $this->assertSame([], $preview[0]['showSubs']);
+        $this->assertNull($preview[0]['restoreProduct']);
+        $this->assertSame([], $sync->applyRestore($preview, 1));
+
+        // Mumbai is back: Mumbai's entry and the product come back as they were; Singapore stays hidden.
+        $mumbaiBack = $this->catalog(['vps-nvme-4-singapore' => CatalogFixtures::plan('vps-nvme-4-singapore', 'vps', 'VPS NVMe 4', 'singapore', [1 => 120000, 12 => 1300000], false)]);
+        $preview = $sync->restorePreview($mumbaiBack, 1, [$this->pid]);
+        $mumbai = $this->store->subId($this->pid, 'vps-nvme-4-mumbai');
+        $sg = $this->store->subId($this->pid, 'vps-nvme-4-singapore');
+        $this->assertSame([$mumbai => 'Mumbai'], $preview[0]['showSubs']);
+        $this->assertSame(['hidden' => false, 'stockControl' => true, 'qty' => 7], $preview[0]['restoreProduct']);
+        $this->assertTrue($this->store->subs[$mumbai]['hidden'], 'a preview shows nothing');
+        $this->assertSame('success', $sync->applyRestore($preview, 1)[0]['level']);
+        $p = $this->store->products[$this->pid];
+        $this->assertSame([false, true, 7], [$p['hidden'], $p['stockcontrol'], $p['qty']]);
+        $this->assertFalse($this->store->subs[$mumbai]['hidden']);
+        $this->assertTrue($this->store->subs[$sg]['hidden']);
+        $this->assertTrue($this->store->orderable($this->pid));
+        $this->assertSame(['subs' => [$sg]], $this->store->mapping(1, 'vps-nvme-4')['held']);
+
+        // Hidden again, then the host changes its stock by hand: that is kept, only the hidden flag goes back.
+        $sync->applyHide($sync->hidePreview($allOut, 1, [$this->pid]), 1);
+        $this->assertSame(['hidden' => false, 'stockControl' => true, 'qty' => 7], $this->store->mapping(1, 'vps-nvme-4')['held']['product']);
+        $this->store->setProductStock($this->pid, true, 3);
+        $preview = $sync->restorePreview($mumbaiBack, 1, [$this->pid]);
+        $this->assertSame(['hidden' => false, 'stockControl' => null, 'qty' => null], $preview[0]['restoreProduct']);
+        $this->assertStringContainsString('changed in WHMCS since it was hidden', implode(' ', $preview[0]['notes']));
+        $sync->applyRestore($preview, 1);
+        $p = $this->store->products[$this->pid];
+        $this->assertSame([false, true, 3], [$p['hidden'], $p['stockcontrol'], $p['qty']]);
     }
 }

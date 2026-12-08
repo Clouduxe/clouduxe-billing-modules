@@ -117,7 +117,7 @@ final class MemoryCatalogStore implements Store
         if (isset($this->catalog[$k])) {
             return false;
         }
-        $this->catalog[$k] = ['id' => ++$this->nextRowId, 'sizeKey' => $sizeKey, 'productId' => 0, 'serverId' => $serverId, 'type' => $type, 'planIds' => [], 'currency' => '', 'currencyId' => 0, 'cost' => [], 'rule' => [], 'complete' => false, 'claimedAt' => $now, 'updatedAt' => $now];
+        $this->catalog[$k] = ['id' => ++$this->nextRowId, 'sizeKey' => $sizeKey, 'productId' => 0, 'serverId' => $serverId, 'type' => $type, 'planIds' => [], 'currency' => '', 'currencyId' => 0, 'cost' => [], 'rule' => [], 'complete' => false, 'claimedAt' => $now, 'updatedAt' => $now, 'held' => []];
         return true;
     }
 
@@ -220,7 +220,14 @@ final class MemoryCatalogStore implements Store
     {
         $this->hit(__FUNCTION__);
         $p = $this->products[$productId] ?? null;
-        return $p === null ? null : ['name' => $p['name'], 'hidden' => $p['hidden']];
+        return $p === null ? null : ['name' => $p['name'], 'hidden' => $p['hidden'], 'stockControl' => $p['stockcontrol'], 'qty' => $p['qty']];
+    }
+
+    public function setProductStock(int $productId, bool $stockControl, int $qty): void
+    {
+        $this->hit(__FUNCTION__, $productId);
+        $this->products[$productId]['stockcontrol'] = $stockControl;
+        $this->products[$productId]['qty'] = $qty;
     }
 
     public function addProduct(array $p, \Closure $created): int

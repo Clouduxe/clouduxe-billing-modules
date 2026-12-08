@@ -28,7 +28,9 @@ interface Store
      * selling the same size each get a product of their own. Row: id (the row's own id), sizeKey, productId (0 while claimed), serverId,
      * type, planIds (region => plan id), currency (Clouduxe), currencyId (WHMCS), cost (plan id => months => minor
      * units), rule, claimedAt (the time a request took the row to work on it, 0 when free), complete (true once the
-     * product's prices and options are all written and it is shown).
+     * product's prices and options are all written and it is shown), held (what Sync's "Hide sold-out plans" changed,
+     * so showing them again undoes exactly that: subs, the Plan entries it hid; product, the product's hidden flag,
+     * stock control and quantity before it hid the product).
      *
      * Rows of server 0 are claims Builder holds while it makes a product group or a server group (productId always
      * 0); they never belong to a WHMCS server, so mappings() never lists them.
@@ -85,8 +87,16 @@ interface Store
     // ---------------------------------------------------------------------------------------------------------------
     // Products
 
-    /** The product's name and hidden flag, or null when it does not exist. @return array{name: string, hidden: bool}|null */
+    /**
+     * The product's name, hidden flag and stock control (on or off, and the quantity in stock), or null when it does
+     * not exist.
+     *
+     * @return array{name: string, hidden: bool, stockControl: bool, qty: int}|null
+     */
     public function product(int $productId): ?array;
+
+    /** Sets the product's stock control and quantity in stock (on with 0 in stock: WHMCS takes no orders for it). */
+    public function setProductStock(int $productId, bool $stockControl, int $qty): void;
 
     /**
      * Creates a product with this module's settings, so it behaves like one set up by hand. $p: name, description,

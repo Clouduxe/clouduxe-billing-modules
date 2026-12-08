@@ -69,7 +69,13 @@ final class WhmcsCatalogStore implements Store
                 $table->boolean('complete')->default(false);
                 $table->unsignedInteger('claimed_at')->default(0);
                 $table->unsignedInteger('updated_at')->default(0);
+                $table->text('held')->nullable();
                 $table->unique(['server_id', 'size_key']);
+            });
+        } elseif (!$schema->hasColumn(self::CATALOG, 'held')) {
+            // A table made before the column existed.
+            $schema->table(self::CATALOG, static function ($table): void {
+                $table->text('held')->nullable();
             });
         }
         if (!$schema->hasTable(self::CACHE)) {
@@ -159,7 +165,7 @@ final class WhmcsCatalogStore implements Store
         if (array_key_exists('complete', $fields)) {
             $values['complete'] = $fields['complete'] ? 1 : 0;
         }
-        foreach (['planIds' => 'plan_ids', 'cost' => 'cost', 'rule' => 'rule'] as $field => $column) {
+        foreach (['planIds' => 'plan_ids', 'cost' => 'cost', 'rule' => 'rule', 'held' => 'held'] as $field => $column) {
             if (array_key_exists($field, $fields)) {
                 $values[$column] = (string) json_encode($fields[$field], JSON_UNESCAPED_SLASHES);
             }
@@ -270,8 +276,18 @@ final class WhmcsCatalogStore implements Store
         if ($productId <= 0) {
             return null;
         }
-        $r = Capsule::table('tblproducts')->where('id', $productId)->first(['name', 'hidden']);
-        return $r === null ? null : ['name' => (string) $r->name, 'hidden' => (int) $r->hidden === 1];
+        $stock = array_values(array_intersect(['stockcontrol', 'qty'], $this->columnsOf('tblproducts')));
+        $r = Capsule::table('tblproducts')->where('id', $productId)->first(array_merge(['name', 'hidden'], $stock));
+        if ($r === null) {
+            return null;
+        }
+        $control = $r->stockcontrol ?? 0;
+        return ['name' => (string) $r->name, 'hidden' => (int) $r->hidden === 1, 'stockControl' => $control === 'on' || (int) $control === 1, 'qty' => (int) ($r->qty ?? 0)];
+    }
+
+    public function setProductStock(int $productId, bool $stockControl, int $qty): void
+    {
+        $this->updateKnown('tblproducts', $productId, ['stockcontrol' => $stockControl ? 1 : 0, 'qty' => max(0, $qty)]);
     }
 
     public function addProduct(array $p, \Closure $created): int
@@ -615,6 +631,7 @@ final class WhmcsCatalogStore implements Store
             'complete' => (int) $row->complete === 1,
             'claimedAt' => (int) $row->claimed_at,
             'updatedAt' => (int) $row->updated_at,
+            'held' => $json($row->held ?? null),
         ];
     }
 }

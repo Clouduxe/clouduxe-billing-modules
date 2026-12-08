@@ -11,10 +11,12 @@ use Clouduxe\BillingModules\Core\OrderSpec;
  * live WHMCS prices (you may have changed them since), never only what was recorded at creation, in every WHMCS
  * currency the product is on: a currency other than your Clouduxe one is compared through your WHMCS exchange rates.
  *
- * It never changes a price by itself. Two actions do, each only for products the host ticks and after a preview:
+ * It never changes a price by itself. Three actions change something, each only for products the host ticks and after
+ * a preview:
  *  - reprice: applies the product's recorded markup or fixed amount again to today's costs;
- *  - hide sold out: hides a sold-out region's entry in the "Plan" option, or the whole product when every one of its
- *    plans is sold out.
+ *  - hide sold out: hides a sold-out region's entry in the "Plan" option, or the whole product (hidden, stock control
+ *    on with none in stock) when every one of its plans is sold out, remembering what it changed;
+ *  - show back in stock: undoes exactly that for plans Clouduxe has in stock again.
  */
 final class Sync
 {
@@ -238,27 +240,44 @@ final class Sync
             }
             $hideProduct = $allOut && !$e['hidden'];
             if ($hide !== [] || $hideProduct) {
-                $out[] = ['productId' => $e['productId'], 'name' => $e['name'], 'hideSubs' => $hide, 'hideProduct' => $hideProduct];
+                $out[] = ['productId' => $e['productId'], 'sizeKey' => $e['sizeKey'], 'name' => $e['name'], 'hideSubs' => $hide, 'hideProduct' => $hideProduct];
             }
         }
         return $out;
     }
 
-    /** @return list<array{level: string, text: string}> */
-    public function applyHide(array $preview): array
+    /**
+     * Hides what a hide preview lists. A whole product is hidden and gets stock control on with none in stock, so it
+     * cannot be ordered even by a direct link. What it was before is remembered on the product's row (only the first
+     * time, so a second hide never remembers this addon's own values), for "Show plans back in stock".
+     *
+     * @return list<array{level: string, text: string}>
+     */
+    public function applyHide(array $preview, int $serverId): array
     {
         $messages = [];
         foreach ($preview as $item) {
             try {
-                foreach (array_keys($item['hideSubs']) as $subId) {
-                    $this->store->setSubOptionHidden($subId, true);
-                }
-                if ($item['hideProduct']) {
-                    $this->store->setProductHidden($item['productId'], true);
-                }
+                $this->store->transaction(function () use ($item, $serverId): void {
+                    $held = $this->held($serverId, $item);
+                    foreach (array_keys($item['hideSubs']) as $subId) {
+                        $this->store->setSubOptionHidden($subId, true);
+                        $held['subs'][] = (int) $subId;
+                    }
+                    if ($item['hideProduct']) {
+                        $before = $this->store->product($item['productId']);
+                        if ($before !== null && !isset($held['product'])) {
+                            $held['product'] = ['hidden' => $before['hidden'], 'stockControl' => $before['stockControl'], 'qty' => $before['qty']];
+                        }
+                        $this->store->setProductHidden($item['productId'], true);
+                        $this->store->setProductStock($item['productId'], true, 0);
+                    }
+                    $held['subs'] = array_values(array_unique($held['subs']));
+                    $this->store->saveMapping($serverId, $item['sizeKey'], ['held' => $held]);
+                });
             } catch (\Throwable $e) {
                 // One product's failure never hides what was done for the others.
-                $messages[] = ['level' => 'danger', 'text' => $item['name'] . ' (#' . $item['productId'] . '): hiding stopped with an unexpected error (' . get_class($e) . '). Some of it may be hidden already; check it below.'];
+                $messages[] = ['level' => 'danger', 'text' => $item['name'] . ' (#' . $item['productId'] . '): hiding stopped with an unexpected error (' . get_class($e) . '). Check it below before you try again.'];
                 continue;
             }
             $what = [];
@@ -266,11 +285,130 @@ final class Sync
                 $what[] = 'hid ' . implode(', ', $item['hideSubs']) . ' in its Plan option';
             }
             if ($item['hideProduct']) {
-                $what[] = 'hid the product from the order form';
+                $what[] = 'hid the product and set its stock to none, so it cannot be ordered';
             }
-            $messages[] = ['level' => 'success', 'text' => $item['name'] . ' (#' . $item['productId'] . '): ' . implode(' and ', $what) . '. Show them again in WHMCS when Clouduxe has stock.'];
+            $messages[] = ['level' => 'success', 'text' => $item['name'] . ' (#' . $item['productId'] . '): ' . implode(' and ', $what) . '. Use "Show plans back in stock" when Clouduxe has stock again.'];
         }
         return $messages;
+    }
+
+    /**
+     * What "Show plans back in stock" would do for the ticked products: undo what "Hide sold-out plans" did, for
+     * plans Clouduxe has in stock again. A Plan entry it hid is shown again when its plan is available. A product it
+     * hid gets back its hidden flag, stock control and quantity from before, once any of its plans is available; a
+     * value the host changed since (no longer what hiding set) is left as the host set it.
+     *
+     * @param list<int> $productIds
+     * @return list<array{productId: int, sizeKey: string, name: string, showSubs: array<int, string>, restoreProduct: ?array{hidden: ?bool, stockControl: ?bool, qty: ?int}, notes: list<string>}>
+     */
+    public function restorePreview(Catalog $catalog, int $serverId, array $productIds): array
+    {
+        $out = [];
+        foreach ($this->report($catalog, $serverId) as $e) {
+            if (!in_array($e['productId'], $productIds, true) || !$e['exists']) {
+                continue;
+            }
+            $row = $this->store->mapping($serverId, $e['sizeKey']);
+            $held = self::heldOf($row);
+            if ($held['subs'] === [] && !isset($held['product'])) {
+                continue;
+            }
+            $byId = [];
+            foreach ($this->planSubs($e['productId']) as $value => $sub) {
+                $byId[$sub['id']] = ['value' => (string) $value] + $sub;
+            }
+            $item = ['productId' => $e['productId'], 'sizeKey' => $e['sizeKey'], 'name' => $e['name'], 'showSubs' => [], 'restoreProduct' => null, 'notes' => []];
+            foreach ($held['subs'] as $subId) {
+                $sub = $byId[$subId] ?? null;
+                $plan = $sub === null ? null : ($e['plans'][$sub['value']] ?? null);
+                if ($sub !== null && $sub['hidden'] && $plan !== null && $plan['available']) {
+                    $item['showSubs'][$subId] = Catalog::regionLabel($plan['region']);
+                }
+            }
+            if (isset($held['product'])) {
+                $inStock = array_filter($e['plans'], static fn (array $p): bool => $p['available']) !== [];
+                $now = $this->store->product($e['productId']);
+                if (!$inStock) {
+                    $item['notes'][] = 'Every plan of the product is still sold out, so it stays hidden.';
+                } elseif ($now !== null) {
+                    $was = $held['product'];
+                    // Only what hiding set and nobody changed since goes back.
+                    $restore = [
+                        'hidden' => $now['hidden'] ? (bool) ($was['hidden'] ?? false) : null,
+                        'stockControl' => $now['stockControl'] && $now['qty'] === 0 ? (bool) ($was['stockControl'] ?? false) : null,
+                        'qty' => $now['stockControl'] && $now['qty'] === 0 ? (int) ($was['qty'] ?? 0) : null,
+                    ];
+                    $item['restoreProduct'] = $restore;
+                    if ($restore['hidden'] === null || $restore['stockControl'] === null) {
+                        $item['notes'][] = 'Some of the product\'s settings were changed in WHMCS since it was hidden: those stay as they are.';
+                    }
+                }
+            }
+            if ($item['showSubs'] !== [] || $item['restoreProduct'] !== null || $item['notes'] !== []) {
+                $out[] = $item;
+            }
+        }
+        return $out;
+    }
+
+    /** @return list<array{level: string, text: string}> */
+    public function applyRestore(array $preview, int $serverId): array
+    {
+        $messages = [];
+        foreach ($preview as $item) {
+            if ($item['showSubs'] === [] && $item['restoreProduct'] === null) {
+                continue;
+            }
+            try {
+                $this->store->transaction(function () use ($item, $serverId): void {
+                    $held = $this->held($serverId, $item);
+                    foreach (array_keys($item['showSubs']) as $subId) {
+                        $this->store->setSubOptionHidden($subId, false);
+                    }
+                    $held['subs'] = array_values(array_diff($held['subs'], array_map('intval', array_keys($item['showSubs']))));
+                    $r = $item['restoreProduct'];
+                    if ($r !== null) {
+                        if ($r['hidden'] !== null) {
+                            $this->store->setProductHidden($item['productId'], $r['hidden']);
+                        }
+                        if ($r['stockControl'] !== null) {
+                            $this->store->setProductStock($item['productId'], $r['stockControl'], (int) $r['qty']);
+                        }
+                        unset($held['product']);
+                    }
+                    $this->store->saveMapping($serverId, $item['sizeKey'], ['held' => $held]);
+                });
+            } catch (\Throwable $e) {
+                $messages[] = ['level' => 'danger', 'text' => $item['name'] . ' (#' . $item['productId'] . '): showing it again stopped with an unexpected error (' . get_class($e) . '). Check it below before you try again.'];
+                continue;
+            }
+            $what = [];
+            if ($item['showSubs'] !== []) {
+                $what[] = 'showed ' . implode(', ', $item['showSubs']) . ' in its Plan option again';
+            }
+            if ($item['restoreProduct'] !== null) {
+                $what[] = 'put the product\'s visibility and stock back as they were before it was hidden';
+            }
+            $messages[] = ['level' => 'success', 'text' => $item['name'] . ' (#' . $item['productId'] . '): ' . implode(' and ', $what) . '.'];
+        }
+        return $messages;
+    }
+
+    /** What hiding changed on a product's row, read fresh. @return array{subs: list<int>, product?: array} */
+    private function held(int $serverId, array $item): array
+    {
+        return self::heldOf($this->store->mapping($serverId, $item['sizeKey']));
+    }
+
+    /** @return array{subs: list<int>, product?: array} */
+    private static function heldOf(?array $row): array
+    {
+        $held = is_array($row['held'] ?? null) ? $row['held'] : [];
+        $out = ['subs' => array_values(array_map('intval', is_array($held['subs'] ?? null) ? $held['subs'] : []))];
+        if (is_array($held['product'] ?? null)) {
+            $out['product'] = $held['product'];
+        }
+        return $out;
     }
 
     // ---------------------------------------------------------------------------------------------------------------
@@ -298,6 +436,7 @@ final class Sync
         $moved = $today !== null && $builtIn !== '' && $today !== $builtIn;
         // The costs recorded at creation are in the old currency: never compared with today's.
         $recorded = !$moved && is_array($row['cost'] ?? null) ? $row['cost'] : [];
+        $held = self::heldOf($row);
         // Every WHMCS currency the product is on today: the one it was made in, and any the host switched on since.
         $priced = [];
         foreach ($product === null ? [] : $currencies as $c) {
@@ -322,6 +461,8 @@ final class Sync
             'lines' => [],
             'unpriced' => [],
             'unmanaged' => [],
+            // Something "Hide sold-out plans" hid here that "Show plans back in stock" can undo.
+            'held' => $held['subs'] !== [] || isset($held['product']),
             'below' => false,
             'soldOut' => false,
             'gone' => false,

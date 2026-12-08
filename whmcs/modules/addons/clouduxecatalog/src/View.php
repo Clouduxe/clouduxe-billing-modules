@@ -455,6 +455,9 @@ final class View
             if ($e['unmanaged'] !== []) {
                 $flags .= ' <span class="label label-default">Plan entries not managed by this addon</span>';
             }
+            if ($e['held']) {
+                $flags .= ' <span class="label label-default">Hidden by Sync</span>';
+            }
             $b .= '<div class="panel panel-' . ($e['below'] || $e['currencyMoved'] ? 'danger' : 'default') . '"><div class="panel-heading"><label style="margin:0"><input type="checkbox" name="cx_products[]" value="' . (int) $e['productId'] . '"> '
                 . self::e($e['name']) . '</label> <a href="' . self::e($productLinkBase . (int) $e['productId']) . '">#' . (int) $e['productId'] . '</a>' . $flags . '</div>';
             $notes = [];
@@ -495,8 +498,9 @@ final class View
             $b .= '</div>';
         }
         $b .= '<button type="submit" name="cx_op" value="reprice" class="btn btn-primary">Apply my markup again</button> ';
-        $b .= '<button type="submit" name="cx_op" value="hide" class="btn btn-default">Hide sold-out plans</button>';
-        $b .= '<p class="help-block">Both show a preview first. Tick the products to include.</p>';
+        $b .= '<button type="submit" name="cx_op" value="hide" class="btn btn-default">Hide sold-out plans</button> ';
+        $b .= '<button type="submit" name="cx_op" value="restore" class="btn btn-default">Show plans back in stock</button>';
+        $b .= '<p class="help-block">Each shows a preview first. Tick the products to include. Hiding a whole product also sets its stock to none; showing it again puts back what it was before.</p>';
         return $h . $this->form('sync_preview', $serverId, $b);
     }
 
@@ -543,12 +547,54 @@ final class View
                 $what[] = 'hide ' . implode(', ', $item['hideSubs']) . ' in its Plan option';
             }
             if ($item['hideProduct']) {
-                $what[] = 'hide the product (every plan is sold out)';
+                $what[] = 'hide the product and set stock control on with none in stock (every plan is sold out)';
             }
             $h .= '<li><strong>' . self::e($item['name']) . '</strong> #' . (int) $item['productId'] . ': ' . self::e(implode(' and ', $what)) . '</li>';
         }
         $h .= '</ul>';
         $body = self::hidden(['cx_op' => 'hide', 'cx_products' => $productIds, 'cx_fingerprint' => $fingerprint]) . '<button type="submit" class="btn btn-warning">Hide them</button>';
         return $h . $this->form('sync_apply', $serverId, $body, ' style="display:inline-block"') . ' <a class="btn btn-default" href="' . self::e($this->link('sync', ['server' => $serverId])) . '">Back to Sync</a>';
+    }
+
+    public function restorePreview(int $serverId, array $preview, array $productIds, string $fingerprint): string
+    {
+        $h = '<h4>Show plans back in stock: preview</h4>';
+        $back = ' <a class="btn btn-default" href="' . self::e($this->link('sync', ['server' => $serverId])) . '">Back to Sync</a>';
+        $any = false;
+        $list = '';
+        foreach ($preview as $item) {
+            $what = [];
+            if ($item['showSubs'] !== []) {
+                $what[] = 'show ' . implode(', ', $item['showSubs']) . ' in its Plan option again';
+            }
+            $r = $item['restoreProduct'];
+            if ($r !== null) {
+                $parts = [];
+                if ($r['hidden'] !== null) {
+                    $parts[] = $r['hidden'] ? 'keep it hidden, as it was before' : 'show the product on the order form';
+                }
+                if ($r['stockControl'] !== null) {
+                    $parts[] = $r['stockControl'] ? 'set its stock back to ' . (int) $r['qty'] : 'switch stock control off, as it was before';
+                }
+                if ($parts !== []) {
+                    $what[] = implode(' and ', $parts);
+                }
+            }
+            $any = $any || $item['showSubs'] !== [] || $r !== null;
+            $list .= '<li><strong>' . self::e($item['name']) . '</strong> #' . (int) $item['productId'] . ': ' . self::e($what === [] ? 'nothing to show yet' : implode('; ', $what));
+            foreach ($item['notes'] as $n) {
+                $list .= '<br><small class="text-muted">' . self::e($n) . '</small>';
+            }
+            $list .= '</li>';
+        }
+        if (!$any && $list === '') {
+            return $h . '<div class="alert alert-info">Nothing to show again: Sync hid nothing on the ticked products that is back in stock.</div>' . $back;
+        }
+        $h .= '<ul>' . $list . '</ul>';
+        if (!$any) {
+            return $h . $back;
+        }
+        $body = self::hidden(['cx_op' => 'restore', 'cx_products' => $productIds, 'cx_fingerprint' => $fingerprint]) . '<button type="submit" class="btn btn-success">Show them again</button>';
+        return $h . $this->form('sync_apply', $serverId, $body, ' style="display:inline-block"') . $back;
     }
 }

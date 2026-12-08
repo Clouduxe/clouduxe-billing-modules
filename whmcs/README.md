@@ -115,9 +115,11 @@ shown only as a suggestion of your cost in that currency. Setup fees you set on 
 **Sync** compares each product's live WHMCS prices, in every currency it is on, with today's Clouduxe cost and stock:
 the margin of every region and cycle, products now below cost in red, and sold-out plans. It never changes a price by
 itself. Tick products and
-use **Apply my markup again** (new prices from today's costs and the product's own markup) or **Hide sold-out plans**
-(hides the region's Plan entry, or the whole product when every plan is sold out). Both show a preview first. WHMCS's
-daily cron runs the same check and writes one line to the activity log when something needs you.
+use **Apply my markup again** (new prices from today's costs and the product's own markup), **Hide sold-out plans**
+(hides the region's Plan entry, or, when every plan is sold out, hides the whole product and sets stock control on with
+none in stock so it cannot be ordered), or **Show plans back in stock** (undoes exactly what hiding changed, putting back
+the product's earlier visibility, stock control and quantity, once Clouduxe has stock again). Each shows a preview
+first. WHMCS's daily cron runs the same check and writes one line to the activity log when something needs you.
 
 ## Set up a product by hand
 

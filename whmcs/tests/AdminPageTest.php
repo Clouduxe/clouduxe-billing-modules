@@ -241,6 +241,16 @@ final class AdminPageTest extends TestCase
         $this->assertFalse($this->store->subs[$sg]['hidden']);
         $page->handle('POST', ['action' => 'sync_apply'], ['cx_token' => $this->token(), 'cx_op' => 'hide', 'cx_products' => [(string) $pid], 'cx_fingerprint' => $this->hiddenValue($hidePreview, 'cx_fingerprint')]);
         $this->assertTrue($this->store->subs[$sg]['hidden']);
+        $this->assertStringContainsString('Hidden by Sync', $page->handle('GET', ['action' => 'sync'], []));
+
+        // Singapore is back in stock: showing it again is previewed, then applied.
+        $this->api->answers['listPlans'] = CatalogFixtures::plans();
+        $this->store->cacheForget('api:1:');
+        $restore = $page->handle('POST', ['action' => 'sync_preview'], ['cx_token' => $this->token(), 'cx_op' => 'restore', 'cx_products' => [(string) $pid]]);
+        $this->assertStringContainsString('show Singapore in its Plan option again', $restore);
+        $this->assertTrue($this->store->subs[$sg]['hidden']);
+        $page->handle('POST', ['action' => 'sync_apply'], ['cx_token' => $this->token(), 'cx_op' => 'restore', 'cx_products' => [(string) $pid], 'cx_fingerprint' => $this->hiddenValue($restore, 'cx_fingerprint')]);
+        $this->assertFalse($this->store->subs[$sg]['hidden']);
     }
 
     #[\PHPUnit\Framework\Attributes\RunInSeparateProcess]

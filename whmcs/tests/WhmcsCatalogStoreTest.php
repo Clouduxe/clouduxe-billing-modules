@@ -259,6 +259,28 @@ final class WhmcsCatalogStoreTest extends TestCase
         $this->assertSame(['tblpricing'], (new WhmcsCatalogStore())->nonTransactionalTables(), 'compared without case');
     }
 
+    public function testWhatHidingChangedIsKeptOnTheRowAndStockIsReadAndWritten(): void
+    {
+        // A table made before the held column existed gets it.
+        $this->db->table(WhmcsCatalogStore::CATALOG, ['id', 'server_id', 'size_key', 'product_id', 'type', 'plan_ids', 'currency', 'currency_id', 'cost', 'rule', 'complete', 'claimed_at', 'updated_at'],
+            ['server_id' => 0, 'product_id' => 0, 'type' => '', 'currency' => '', 'currency_id' => 0, 'complete' => 0, 'claimed_at' => 0, 'updated_at' => 0]);
+        $this->db->table(WhmcsCatalogStore::CACHE, ['name', 'value', 'expires_at']);
+        WhmcsCatalogStore::ensureTables();
+        $this->assertContains('held', $this->db->columns[WhmcsCatalogStore::CATALOG]);
+
+        $this->store->claim(1, 'vps-nvme-4', 'vps', 1000);
+        $this->assertSame([], $this->store->mapping(1, 'vps-nvme-4')['held']);
+        $held = ['subs' => [31, 32], 'product' => ['hidden' => false, 'stockControl' => true, 'qty' => 7]];
+        $this->store->saveMapping(1, 'vps-nvme-4', ['held' => $held]);
+        $this->assertSame($held, $this->store->mapping(1, 'vps-nvme-4')['held']);
+
+        $pid = $this->newProduct();
+        $this->assertSame(['stockControl' => true, 'qty' => 0], array_intersect_key($this->store->product($pid), ['stockControl' => 1, 'qty' => 1]));
+        $this->store->setProductStock($pid, false, 12);
+        $this->assertSame([0, 12], [$this->db->find('tblproducts', $pid)['stockcontrol'], $this->db->find('tblproducts', $pid)['qty']]);
+        $this->assertFalse($this->store->product($pid)['stockControl']);
+    }
+
     public function testForgettingACachePrefixIsExact(): void
     {
         $this->store->cachePut('api:1:plans', 'a', 300);

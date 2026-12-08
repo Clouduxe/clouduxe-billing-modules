@@ -225,27 +225,39 @@ final class AdminPage
                 $ids[] = $id;
             }
         }
-        if ($ids === [] || !in_array($op, ['reprice', 'hide'], true)) {
+        if ($ids === [] || !in_array($op, ['reprice', 'hide', 'restore'], true)) {
             return View::messages([['level' => 'warning', 'text' => 'Tick at least one product, then pick an action.']]) . $this->sync($view, $reader, $serverId);
         }
         $sync = new Sync($this->store);
         // Changes are previewed and applied on costs read live.
         $catalog = $reader->catalog(true);
-        $preview = $op === 'reprice' ? $sync->repricePreview($catalog, $serverId, $ids) : $sync->hidePreview($catalog, $serverId, $ids);
+        $preview = match ($op) {
+            'reprice' => $sync->repricePreview($catalog, $serverId, $ids),
+            'hide' => $sync->hidePreview($catalog, $serverId, $ids),
+            default => $sync->restorePreview($catalog, $serverId, $ids),
+        };
         $fingerprint = hash('sha256', (string) json_encode([$op, $preview]));
+        $show = fn (): string => match ($op) {
+            'reprice' => $view->repricePreview($serverId, $preview, $fingerprint),
+            'hide' => $view->hidePreview($serverId, $preview, $ids, $fingerprint),
+            default => $view->restorePreview($serverId, $preview, $ids, $fingerprint),
+        };
         if ($apply) {
             $previewed = is_string($post['cx_fingerprint'] ?? null) ? $post['cx_fingerprint'] : '';
             if (!hash_equals($fingerprint, $previewed)) {
-                $warn = View::messages([['level' => 'warning', 'text' => 'Costs, stock or prices changed since the preview, so nothing was changed. Check the new preview and confirm again.']]);
-                return $warn . ($op === 'reprice' ? $view->repricePreview($serverId, $preview, $fingerprint) : $view->hidePreview($serverId, $preview, $ids, $fingerprint));
+                return View::messages([['level' => 'warning', 'text' => 'Costs, stock or prices changed since the preview, so nothing was changed. Check the new preview and confirm again.']]) . $show();
             }
-            $messages = $op === 'reprice' ? $sync->applyReprice($preview, $serverId, ($this->clock)()) : $sync->applyHide($preview);
+            $messages = match ($op) {
+                'reprice' => $sync->applyReprice($preview, $serverId, ($this->clock)()),
+                'hide' => $sync->applyHide($preview, $serverId),
+                default => $sync->applyRestore($preview, $serverId),
+            };
             foreach ($messages as $m) {
                 $this->log('Clouduxe admin page: ' . $m['text']);
             }
             return View::messages($messages) . $this->sync($view, $reader, $serverId);
         }
-        return $op === 'reprice' ? $view->repricePreview($serverId, $preview, $fingerprint) : $view->hidePreview($serverId, $preview, $ids, $fingerprint);
+        return $show();
     }
 
     /** @return array<string, int> size key => product id, for this WHMCS server only */

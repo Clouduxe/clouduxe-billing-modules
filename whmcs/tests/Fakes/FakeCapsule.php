@@ -373,6 +373,24 @@ namespace Clouduxe\BillingModules\Whmcs\Tests\Fakes {
         {
             return $this->db->columns[$name] ?? [];
         }
+
+        public function hasColumn(string $name, string $column): bool
+        {
+            return in_array($column, $this->db->columns[$name] ?? [], true);
+        }
+
+        /** Adds the columns $define declares to an existing table, as Laravel's Schema::table() does. */
+        public function table(string $name, \Closure $define): void
+        {
+            $bp = new FakeBlueprint();
+            $define($bp);
+            foreach ($bp->columns as $c) {
+                $this->db->columns[$name][] = $c->name;
+                if ($c->hasDefault) {
+                    $this->db->defaults[$name][$c->name] = $c->default;
+                }
+            }
+        }
     }
 
     final class FakeBlueprint
@@ -420,6 +438,11 @@ namespace Clouduxe\BillingModules\Whmcs\Tests\Fakes {
         public function unique(): self
         {
             $this->unique = true;
+            return $this;
+        }
+
+        public function nullable(): self
+        {
             return $this;
         }
 

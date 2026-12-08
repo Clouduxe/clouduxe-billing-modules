@@ -259,6 +259,36 @@ final class CatalogSafetyTest extends TestCase
         $this->assertCount(1, $this->store->products);
     }
 
+    public function testFinishingAProductOnSaleKeepsTheCurrenciesTheHostPriced(): void
+    {
+        // The first run opens the product, then stops before marking it complete.
+        $this->store->failAt = ['saveMapping' => 2];
+        $cat = new Catalog(CatalogFixtures::plans());
+        $this->build($this->selection(), $cat);
+        $pid = (int) array_key_first($this->store->products);
+        $this->assertFalse($this->store->products[$pid]['hidden']);
+        // Meanwhile the host prices it in USD, and adds EUR to WHMCS (no price row for this product yet).
+        $this->store->setProductPricing($pid, 2, [1 => '15.00', 12 => '150.00']);
+        $this->store->currencies[] = ['id' => 3, 'code' => 'EUR', 'rate' => '0.01100', 'default' => false];
+
+        $this->store->failAt = [];
+        $prepared = $this->builder()->prepare($this->selection(), $cat);
+        $p = $prepared['products'][0];
+        $this->assertSame(Builder::FINISH, $p['mode']);
+        $notes = implode(' ', $p['notes']);
+        $this->assertStringContainsString('already on sale: its INR prices are written as shown', $notes);
+        $this->assertStringContainsString('Its prices in USD are yours and stay as they are', $notes);
+        $this->assertStringContainsString('EUR has no price yet and is switched off', $notes);
+
+        $messages = $this->builder()->apply($prepared, $this->selection(), $this->store->now + 60);
+        $this->assertSame('success', $messages[0]['level'], $messages[0]['text']);
+        $this->assertSame('15.00', $this->store->productPricing($pid, 2)[1], 'the host\'s USD price is never switched off');
+        $this->assertSame('150.00', $this->store->productPricing($pid, 2)[12]);
+        $this->assertSame(array_fill_keys([1, 3, 6, 12, 24, 36], null), $this->store->productPricing($pid, 3), 'EUR is written off, never free');
+        $this->assertSame('1200.00', $this->store->productPricing($pid, 1)[1]);
+        $this->assertTrue($this->store->mapping(1, 'vps-nvme-4')['complete']);
+    }
+
     public function testEachServerGetsItsOwnProduct(): void
     {
         $this->store->servers[] = ['id' => 2, 'name' => 'Second account'];

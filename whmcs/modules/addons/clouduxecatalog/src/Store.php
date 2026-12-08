@@ -96,7 +96,8 @@ interface Store
      * The product cannot be ordered from the moment it exists: hidden, retired, stock control on with none in stock,
      * and every cycle in every currency off (-1.00). $created gets the new id as soon as WHMCS answers it, before any
      * other write, so the caller can record it; the settings and the order block are written even when $created
-     * throws.
+     * throws. When WHMCS answers an error but a product carrying this call's claim marker exists (WHMCS made it, then
+     * failed), that product is taken as the one made, never a second.
      *
      * @param \Closure(int): void $created
      * @throws PricingError with WHMCS's reason when it refuses

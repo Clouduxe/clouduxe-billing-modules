@@ -177,7 +177,7 @@ final class Builder
     {
         $facts = [$ctx->costCurrency, $ctx->sellCurrency, $ctx->sellCurrencyId, $ctx->costRate, $ctx->sellRate];
         foreach ($products as $p) {
-            $facts[] = [$p['sizeKey'], $p['mode'], $p['existing']['productId'] ?? 0, $p['costs'], $p['base'], $p['subs'], $p['writeBase'], $p['images'], $p['profile'], $p['ports']];
+            $facts[] = [$p['sizeKey'], $p['mode'], $p['existing']['productId'] ?? 0, $p['costs'], $p['base'], $p['subs'], $p['writeBase'], $p['images'], $p['profile'], $p['ports'], $p['keptCurrencies']];
         }
         return hash('sha256', (string) json_encode($facts));
     }
@@ -211,6 +211,7 @@ final class Builder
             'knownImages' => [],
             'profile' => '',
             'ports' => '',
+            'keptCurrencies' => [],
         ];
         foreach ($chosen as $region => $plan) {
             if (!$p['proxy'] && $region === '') {
@@ -246,8 +247,41 @@ final class Builder
                 $this->addExistingPlans($plans, $p, $row, $size);
             }
             $this->priceNew($p, $plans, $s, $cycles, $rule, $ctx);
+            if ($p['mode'] === self::FINISH && $existing['hidden'] === false) {
+                $this->onSaleNote($p, $pid, $ctx, $currencies);
+            }
         }
         return $p;
+    }
+
+    /**
+     * A product being finished that an earlier run already opened for orders: its other currencies are left as the
+     * host set them, and only a currency with no price row yet is written off. The preview says which is which.
+     */
+    private function onSaleNote(array &$p, int $pid, PriceContext $ctx, array $currencies): void
+    {
+        $kept = [];
+        $off = [];
+        foreach ($currencies as $c) {
+            if ($c['id'] === $ctx->sellCurrencyId) {
+                continue;
+            }
+            $live = $this->store->productPricing($pid, $c['id']);
+            if ($live === []) {
+                $off[] = $c['code'];
+            } elseif (array_filter($live, static fn (?string $v): bool => $v !== null) !== []) {
+                $kept[] = $c['code'];
+            }
+        }
+        $p['keptCurrencies'] = $kept;
+        $note = 'Product #' . $pid . ' is already on sale: its ' . $ctx->sellCurrency . ' prices are written as shown.';
+        if ($kept !== []) {
+            $note .= ' Its prices in ' . implode(', ', $kept) . ' are yours and stay as they are.';
+        }
+        if ($off !== []) {
+            $note .= ' ' . implode(', ', $off) . ' has no price yet and is switched off (not offered).';
+        }
+        $p['notes'][] = $note;
     }
 
     /** The images of a server size, or the profile and ports of a proxy. */
@@ -795,14 +829,21 @@ final class Builder
             $opened = ($this->store->product($pid)['hidden'] ?? true) === false;
             $ctx = $prepared['context'];
             // Options, fields and prices in one transaction: a product already on sale never shows a mix of prices.
-            $this->store->transaction(function () use ($pid, $p, $ctx): void {
+            $onSale = $opened;
+            $this->store->transaction(function () use ($pid, $p, $ctx, $onSale): void {
                 $this->options($pid, $p, $ctx, true);
                 if ($p['proxy']) {
                     $this->store->ensureCustomField($pid, 'Origin IP', 'The IPv4 address of your server with us that this proxy protects.');
                     $this->store->ensureCustomField($pid, 'Origin Port', 'The port on that server the proxy sends traffic to.');
                 }
                 foreach ($this->store->currencies() as $c) {
-                    $this->store->setProductPricing($pid, $c['id'], $c['id'] === $ctx->sellCurrencyId ? $this->stored($p['base'], $ctx) : self::off());
+                    if ($c['id'] === $ctx->sellCurrencyId) {
+                        $this->store->setProductPricing($pid, $c['id'], $this->stored($p['base'], $ctx));
+                    } elseif (!$onSale || $this->store->productPricing($pid, $c['id']) === []) {
+                        // Off (-1.00) while the product is not on sale; once it is, only where it has no price row
+                        // yet, so a currency the host priced is never switched off under its customers.
+                        $this->store->setProductPricing($pid, $c['id'], self::off());
+                    }
                 }
             });
             $this->store->openProduct($pid);

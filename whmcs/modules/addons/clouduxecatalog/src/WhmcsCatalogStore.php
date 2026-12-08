@@ -291,25 +291,40 @@ final class WhmcsCatalogStore implements Store
         foreach ($currencies as $id) {
             $pricing[$id] = array_fill_keys(array_values(self::CYCLE_COLUMNS), self::OFF);
         }
-        $answer = \localAPI('AddProduct', [
-            'type' => $p['type'],
-            'gid' => $p['groupId'],
-            'name' => $p['name'],
-            'description' => $p['description'],
-            'paytype' => 'recurring',
-            'autosetup' => 'payment',
-            'module' => 'clouduxe',
-            'servergroupid' => $p['serverGroupId'],
-            'hidden' => true,
-            'stockcontrol' => true,
-            'qty' => 0,
-            'pricing' => $pricing,
-        ] + $settings);
-        if (!is_array($answer) || ($answer['result'] ?? null) !== 'success' || (int) ($answer['pid'] ?? 0) <= 0) {
-            $why = is_array($answer) && is_string($answer['message'] ?? null) ? $answer['message'] : 'no reason given';
-            throw new PricingError('WHMCS did not create the product (' . substr($why, 0, 200) . ')');
+        $failed = null;
+        try {
+            $answer = \localAPI('AddProduct', [
+                'type' => $p['type'],
+                'gid' => $p['groupId'],
+                'name' => $p['name'],
+                'description' => $p['description'],
+                'paytype' => 'recurring',
+                'autosetup' => 'payment',
+                'module' => 'clouduxe',
+                'servergroupid' => $p['serverGroupId'],
+                'hidden' => true,
+                'stockcontrol' => true,
+                'qty' => 0,
+                'pricing' => $pricing,
+            ] + $settings);
+        } catch (\Throwable $e) {
+            $answer = null;
+            $failed = $e;
         }
-        $pid = (int) $answer['pid'];
+        if (!is_array($answer) || ($answer['result'] ?? null) !== 'success' || (int) ($answer['pid'] ?? 0) <= 0) {
+            // AddProduct may have made the product and failed after (a later step, a timeout): a product carrying
+            // this very claim's marker is that product, and is taken instead of making a second one.
+            $pid = $this->markedProduct((string) ($p['settings'][Builder::MARKER_SETTING] ?? ''));
+            if ($pid === null) {
+                if ($failed !== null) {
+                    throw $failed;
+                }
+                $why = is_array($answer) && is_string($answer['message'] ?? null) ? $answer['message'] : 'no reason given';
+                throw new PricingError('WHMCS did not create the product (' . substr($why, 0, 200) . ')');
+            }
+        } else {
+            $pid = (int) $answer['pid'];
+        }
         try {
             $created($pid);
         } finally {
@@ -350,6 +365,23 @@ final class WhmcsCatalogStore implements Store
             $q->where('retired', 1);
         }
         $id = $q->orderBy('id', 'desc')->value('id');
+        return is_numeric($id) && (int) $id > 0 ? (int) $id : null;
+    }
+
+    /**
+     * The product carrying this claim's marker in its marker setting, module clouduxe, in no mapping row: the one an
+     * AddProduct call made before it answered an error. Null without a marker, or in a WHMCS with no marker column.
+     */
+    private function markedProduct(string $marker): ?int
+    {
+        $column = 'configoption' . Builder::MARKER_SETTING;
+        if ($marker === '' || !in_array($column, $this->columnsOf('tblproducts'), true)) {
+            return null;
+        }
+        self::ensureTables();
+        $recorded = Capsule::table(self::CATALOG)->where('product_id', '>', 0)->pluck('product_id')->all();
+        $id = Capsule::table('tblproducts')->where($column, $marker)->where('servertype', 'clouduxe')
+            ->whereNotIn('id', array_map('intval', $recorded))->orderBy('id', 'desc')->value('id');
         return is_numeric($id) && (int) $id > 0 ? (int) $id : null;
     }
 

@@ -127,6 +127,44 @@ final class WhmcsCatalogStoreTest extends TestCase
         $this->assertSame('cxcatalog:4:1000', $row['configoption24'], 'the claim marker is written, so the next run can find this product');
     }
 
+    public function testAnErrorAnswerAfterTheProductWasMadeAdoptsItInsteadOfMakingASecond(): void
+    {
+        WhmcsCatalogStore::ensureTables();
+        // AddProduct makes the product (with the marker), then answers an error from a later step.
+        $this->db->api = function (string $command, array $params): array {
+            (new \WHMCS\Database\Capsule())::table('tblproducts')->insertGetId([
+                'name' => $params['name'], 'hidden' => 1, 'servertype' => $params['module'], 'servergroup' => $params['servergroupid'],
+                'configoption1' => $params['configoption1'], 'configoption24' => $params['configoption24'],
+            ]);
+            return ['result' => 'error', 'message' => 'Lock wait timeout exceeded'];
+        };
+        $seen = null;
+        $pid = $this->newProduct([1 => 'vps-nvme-4-mumbai', 24 => 'cxcatalog:7:1000'], function (int $id) use (&$seen): void {
+            $seen = $id;
+        });
+        $this->assertCount(1, $this->db->rows['tblproducts'], 'no second product');
+        $this->assertSame((int) $this->db->rows['tblproducts'][0]['id'], $pid);
+        $this->assertSame($pid, $seen, 'the caller records it as usual');
+        $row = $this->db->find('tblproducts', $pid);
+        $this->assertSame([1, 1, 1, 0], [$row['hidden'], $row['retired'], $row['stockcontrol'], $row['qty']], 'and it is blocked from orders');
+
+        // An error that made nothing for this claim, or a marked product already recorded: the error is passed on.
+        $this->db->api = static fn (string $command, array $params): array => ['result' => 'error', 'message' => 'Lock wait timeout exceeded'];
+        foreach (['cxcatalog:8:2000' => 'another claim', 'cxcatalog:7:1000' => 'recorded'] as $marker => $why) {
+            if ($why === 'recorded') {
+                $this->store->claim(1, 'vps-nvme-4', 'vps', 1);
+                $this->store->saveMapping(1, 'vps-nvme-4', ['productId' => $pid]);
+            }
+            try {
+                $this->newProduct([1 => 'vps-nvme-4-mumbai', 24 => $marker]);
+                $this->fail($why . ': the error is passed on');
+            } catch (\Clouduxe\BillingModules\WhmcsCatalog\PricingError $e) {
+                $this->assertStringContainsString('Lock wait timeout exceeded', $e->getMessage(), $why);
+            }
+        }
+        $this->assertCount(1, $this->db->rows['tblproducts']);
+    }
+
     public function testAPriceWriteKeepsTheSetupFeesOfAnExistingRow(): void
     {
         $this->store->setProductPricing(9, 1, [1 => '1200.00', 12 => '13200.00']);

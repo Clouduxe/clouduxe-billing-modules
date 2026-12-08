@@ -1,0 +1,33 @@
+{
+    "schema": "1.0",
+    "type": "whmcs-addons",
+    "name": "clouduxecatalog",
+    "license": "MIT",
+    "category": "utilities",
+    "description": {
+        "name": "Clouduxe",
+        "tagline": "Set up Clouduxe VPS, Dedicated servers and DDoS-protected proxies as WHMCS products in a few clicks.",
+        "long": "See what Clouduxe sells at your cost, choose the sizes, regions, operating systems and billing cycles to sell, set your prices with a markup, a fixed amount or your own figures, and get the WHMCS products made for you. Products are the same as those set up by hand with the Clouduxe provisioning module. Sync compares your live WHMCS prices with today's Clouduxe cost and stock, and a daily check tells you when a product sells below cost.",
+        "features": [
+            "Catalog of every Clouduxe plan with your cost per region and billing cycle, excluding tax",
+            "Preview of your cost, price and margin before anything is created; prices below cost are refused",
+            "One WHMCS product per size, with a Plan option for regions and an Operating System option",
+            "Never makes a second product on a retry, and a new product cannot be ordered until it is complete",
+            "Sync: margins in every currency, apply your markup again, hide sold-out plans and show them again"
+        ]
+    },
+    "logo": {
+        "filename": "logo.png"
+    },
+    "support": {
+        "homepage": "https://clouduxe.com/",
+        "learn_more": "https://github.com/Clouduxe/clouduxe-whmcs",
+        "docs_url": "https://github.com/Clouduxe/clouduxe-whmcs#readme"
+    },
+    "authors": [
+        {
+            "name": "Clouduxe",
+            "homepage": "https://clouduxe.com/"
+        }
+    ]
+}

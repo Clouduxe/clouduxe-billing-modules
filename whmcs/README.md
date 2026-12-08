@@ -112,6 +112,16 @@ the Plan option in that currency too. A product stays in the currency it was mad
 your Clouduxe billing currency, nothing is converted for you: you type the prices, and your WHMCS exchange rates are
 shown only as a suggestion of your cost in that currency. Setup fees you set on a product are kept when prices change.
 
+Leave WHMCS's automatic product price updates from exchange rates off for these products. That update rewrites a
+product's prices in your other currencies from its default-currency price: it can switch on a currency this page left
+off (-1.00) at prices nobody checked against your cost, overwrite prices you typed, and convert the product's price and
+each region's extra separately, so a region can end up below cost. It runs without the preview and below-cost check
+this page and Sync give you. Sync still reads every currency and shows such a price in red, but it does not stop it.
+
+A product's price changes are all or nothing only when WHMCS's tables use InnoDB, the default for current MySQL and
+MariaDB. If one of them does not, the admin page says so on every page, and a change that fails part way may be saved
+in part: check the product in Sync after any error.
+
 **Sync** compares each product's live WHMCS prices, in every currency it is on, with today's Clouduxe cost and stock:
 the margin of every region and cycle, products now below cost in red, and sold-out plans. It never changes a price by
 itself. Tick products and

@@ -73,7 +73,7 @@ final class SyncTest extends TestCase
         $this->assertTrue($l['below']);
         $this->assertSame(100000, $l['costThen']);
         $this->assertSame(130000, $l['cost']);
-        $this->assertSame(['products' => 1, 'below' => 1, 'soldOut' => 0, 'gone' => 0], Sync::summary([$e]));
+        $this->assertSame(['products' => 1, 'below' => 1, 'soldOut' => 0, 'gone' => 0, 'currencyMoved' => 0, 'unpriced' => 0], Sync::summary([$e]));
         $this->assertSame($before, $this->store->pricing, 'the check alone changes nothing');
     }
 
@@ -142,6 +142,105 @@ final class SyncTest extends TestCase
         $msg = (new Sync($this->store))->applyReprice($preview, 1, $this->store->now);
         $this->assertSame('info', $msg[0]['level']);
         $this->assertSame($before, $this->store->pricing);
+    }
+
+    public function testACostNowInAnotherCurrencyIsNeverRepricedAndIsCheckedInItsOwnCurrency(): void
+    {
+        // Clouduxe now bills this account in USD: the same numbers are dollars, not rupees.
+        $usd = $this->catalog([
+            'vps-nvme-4-mumbai' => CatalogFixtures::plan('vps-nvme-4-mumbai', 'vps', 'VPS NVMe 4', 'mumbai', [1 => 100000, 12 => 1100000], true, 'USD'),
+            'vps-nvme-4-singapore' => CatalogFixtures::plan('vps-nvme-4-singapore', 'vps', 'VPS NVMe 4', 'singapore', [1 => 120000, 12 => 1300000], true, 'USD'),
+        ]);
+        $sync = new Sync($this->store);
+        $e = $sync->report($usd, 1)[0];
+        $this->assertTrue($e['currencyMoved']);
+        $this->assertSame(['USD', 'INR'], [$e['currency'], $e['builtCurrency']]);
+        $l = $this->line($e, 'vps-nvme-4-mumbai', 1);
+        $this->assertNull($l['costThen'], 'a cost recorded in INR is never compared with one in USD');
+        $this->assertFalse($e['costChanged']);
+        // USD 1,000.00 at WHMCS's rate (0.012 USD to the rupee) is about INR 83,333: far above the INR 1,200 price.
+        $this->assertTrue($l['below'], 'the below-cost check reads the cost in USD');
+        $this->assertSame(1, Sync::summary([$e])['currencyMoved']);
+
+        $before = $this->store->pricing;
+        $preview = $sync->repricePreview($usd, 1, [$this->pid]);
+        $this->assertStringContainsString('The Clouduxe price is now in USD, and this product was built in INR', (string) $preview[0]['skip']);
+        $this->assertStringContainsString('Rebuild it', (string) $preview[0]['skip']);
+        $this->assertSame('info', $sync->applyReprice($preview, 1, $this->store->now)[0]['level']);
+        $this->assertSame($before, $this->store->pricing, 'nothing is repriced');
+        $this->assertFalse($sync->report($this->catalog(), 1)[0]['currencyMoved'], 'the same currency again: no flag');
+
+        // Rebuilt: every region priced again from today's USD costs records USD as the product's cost currency.
+        $api = new FakeGateway(['getPlan' => static fn (string $id): array => CatalogFixtures::planDetail($id)]);
+        $builder = new Builder($this->store, new CatalogReader($api, $this->store, 1), 1);
+        $s = Selection::fromInput([
+            'cx_regions' => ['vps-nvme-4' => ['vps-nvme-4-mumbai', 'vps-nvme-4-singapore']],
+            'cx_group' => '2', 'cx_server_group' => '4', 'cx_images' => ['ubuntu-24.04'], 'cx_cycles' => ['1', '12'],
+            'cx_currency' => '1', 'cx_mode' => 'typed', 'cx_typed' => ['vps-nvme-4' => [1 => '120000', 12 => '1300000']], 'cx_update_prices' => '1',
+        ]);
+        $prepared = $builder->prepare($s, $usd);
+        $this->assertTrue(Builder::ready($prepared), json_encode($prepared['products'][0]['problems']));
+        $builder->apply($prepared, $s, $this->store->now + 120);
+        $this->assertSame('USD', $this->store->mapping(1, 'vps-nvme-4')['currency']);
+        $this->assertFalse($sync->report($usd, 1)[0]['currencyMoved']);
+    }
+
+    public function testACycleSoldWithNoClouduxePriceIsFlaggedNotDropped(): void
+    {
+        $noYear = $this->catalog(['vps-nvme-4-mumbai' => CatalogFixtures::plan('vps-nvme-4-mumbai', 'vps', 'VPS NVMe 4', 'mumbai', [1 => 100000, 12 => null])]);
+        $sync = new Sync($this->store);
+        $e = $sync->report($noYear, 1)[0];
+        $this->assertCount(1, $e['unpriced']);
+        $this->assertSame(['vps-nvme-4-mumbai', 12, 'INR', 1320000], [$e['unpriced'][0]['planId'], $e['unpriced'][0]['months'], $e['unpriced'][0]['currency'], $e['unpriced'][0]['sell']]);
+        $this->assertSame(1, Sync::summary([$e])['unpriced']);
+
+        $preview = $sync->repricePreview($noYear, 1, [$this->pid]);
+        $this->assertNull($preview[0]['skip']);
+        $this->assertStringContainsString('Clouduxe has no price for it in Mumbai', implode(' ', $preview[0]['notes']));
+        $this->assertArrayNotHasKey(12, $preview[0]['base'], 'the unpriced cycle is not priced again');
+        $sync->applyReprice($preview, 1, $this->store->now + 60);
+        $this->assertSame('13200.00', $this->store->productPricing($this->pid, 1)[12], 'it keeps its price');
+
+        $html = (new \Clouduxe\BillingModules\WhmcsCatalog\View('addonmodules.php?module=clouduxecatalog', 't'))->sync(1, [$e], null, 'configproducts.php?action=edit&id=');
+        $this->assertStringContainsString('No Clouduxe price for a cycle you sell', $html);
+        $this->assertStringContainsString('Mumbai, 12 months: customers pay', $html);
+    }
+
+    public function testPlanEntriesAddedByHandAreReportedCheckedAndNeverRepriced(): void
+    {
+        $option = (int) $this->store->option((int) $this->store->configGroup($this->pid), Builder::PLAN_OPTION);
+        // The host adds two entries to the Plan option: a Clouduxe plan this addon never put there, and one of their own.
+        $big = $this->store->createSubOption($option, 'vps-nvme-8-mumbai', 'Mumbai large', 3);
+        $this->store->setSubOptionPricing($big, 1, [1 => '500.00', 12 => '5000.00']);
+        $this->store->createSubOption($option, 'my-custom', 'Custom', 4);
+        $catalog = $this->catalog(['vps-nvme-8-mumbai' => CatalogFixtures::plan('vps-nvme-8-mumbai', 'vps', 'VPS NVMe 8', 'mumbai', [1 => 200000, 12 => 2200000])]);
+        $sync = new Sync($this->store);
+        $e = $sync->report($catalog, 1)[0];
+        $this->assertSame([['value' => 'vps-nvme-8-mumbai', 'label' => 'Mumbai large', 'listed' => true], ['value' => 'my-custom', 'label' => 'Custom', 'listed' => false]], $e['unmanaged']);
+        $l = $this->line($e, 'vps-nvme-8-mumbai', 1);
+        $this->assertTrue($l['unmanaged']);
+        $this->assertSame(170000, $l['sell'], 'the product price 1,200 plus its own extra 500');
+        $this->assertTrue($l['below'], 'it costs 2,000: below cost');
+        $this->assertTrue($e['below'], 'a hand-added entry counts in the below-cost check');
+        $this->assertFalse($e['soldOut']);
+
+        $before = $this->store->pricing;
+        $preview = $sync->repricePreview($catalog, 1, [$this->pid]);
+        $this->assertStringContainsString('entries this addon did not add (Mumbai large, Custom)', (string) $preview[0]['skip']);
+        $sync->applyReprice($preview, 1, $this->store->now);
+        $this->assertSame($before, $this->store->pricing, 'never repriced silently');
+
+        $html = (new \Clouduxe\BillingModules\WhmcsCatalog\View('addonmodules.php?module=clouduxecatalog', 't'))->sync(1, [$e], null, 'configproducts.php?action=edit&id=');
+        $this->assertStringContainsString('not managed by this addon', $html);
+
+        // Every plan this addon added is sold out, but a hand-added entry may not be: the product stays shown.
+        $allOut = $this->catalog([
+            'vps-nvme-4-singapore' => CatalogFixtures::plan('vps-nvme-4-singapore', 'vps', 'VPS NVMe 4', 'singapore', [1 => 120000], false),
+            'vps-nvme-4-mumbai' => CatalogFixtures::plan('vps-nvme-4-mumbai', 'vps', 'VPS NVMe 4', 'mumbai', [1 => 100000], false),
+        ]);
+        $hide = $sync->hidePreview($allOut, 1, [$this->pid]);
+        $this->assertFalse($hide[0]['hideProduct']);
+        $this->assertCount(2, $hide[0]['hideSubs']);
     }
 
     public function testHideSoldOutHidesTheRegionThenTheProduct(): void

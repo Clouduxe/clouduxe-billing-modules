@@ -509,18 +509,36 @@ final class Builder
         usort($p['lines'], static fn (array $a, array $b): int => [$a['planId'], $a['months']] <=> [$b['planId'], $b['months']]);
     }
 
-    /** Preview lines for a region whose price does not change: what its customers pay today. */
+    /**
+     * Preview lines for a region whose price does not change: what its customers pay today. A cycle the product sells
+     * on that Clouduxe has no price for is shown (cost unknown) with a warning, never left out.
+     */
     private function keptLines(array &$p, string $planId, ?array $item, array $base, array $extra, PriceContext $ctx): void
     {
+        $unpriced = [];
         foreach ($base as $months => $minor) {
-            $cost = $item[1]['cycles'][$months] ?? null;
-            if ($minor === null || !Quote::sellable($cost)) {
+            if ($minor === null) {
                 continue;
             }
+            $cost = $item[1]['cycles'][$months] ?? null;
             $sell = $minor + ($extra[$months] ?? 0);
+            if (!Quote::sellable($cost)) {
+                $unpriced[] = strtolower(Quote::cycleName((int) $months));
+                $p['lines'][] = ['planId' => $planId, 'region' => $p['labels'][$planId], 'months' => (int) $months, 'cost' => null, 'costInSell' => null, 'sell' => $sell,
+                    'marginBp' => null, 'below' => false, 'kept' => true, 'unpriced' => true];
+                continue;
+            }
             $inSell = $ctx->costInSellCurrency((int) $cost);
             $p['lines'][] = ['planId' => $planId, 'region' => $p['labels'][$planId], 'months' => (int) $months, 'cost' => (int) $cost, 'costInSell' => $inSell, 'sell' => $sell,
                 'marginBp' => $inSell === null ? null : Money::marginBasisPoints($sell, $inSell), 'below' => $inSell !== null && $sell < $inSell, 'kept' => true];
+        }
+        if ($unpriced !== []) {
+            $warning = $item === null
+                ? $p['labels'][$planId] . ' (' . $planId . ') is no longer a plan of this size in your Clouduxe catalog, so there is no Clouduxe price for the cycles you sell it on (' . implode(', ', $unpriced) . '). Its price stays as it is; remove it from the product\'s Plan option if you no longer sell it.'
+                : $p['labels'][$planId] . ': no Clouduxe price for ' . implode(', ', $unpriced) . ', which you sell, so its margin cannot be checked. Its price stays as it is. Switch that cycle off on the product, or check the plan in the Clouduxe panel.';
+            if (!in_array($warning, $p['warnings'], true)) {
+                $p['warnings'][] = $warning;
+            }
         }
     }
 
@@ -836,7 +854,9 @@ final class Builder
                 }
                 $fields = ['planIds' => $planIds, 'cost' => $cost, 'updatedAt' => $now];
                 if ($s->updatePrices) {
+                    // Every region was priced again from today's costs, in today's Clouduxe currency.
                     $fields['rule'] = $prepared['rule']->toArray();
+                    $fields['currency'] = $ctx->costCurrency;
                 }
                 $this->store->saveMapping($this->serverId, $p['sizeKey'], $fields);
                 return $added;

@@ -325,6 +325,23 @@ final class CatalogSafetyTest extends TestCase
         $this->assertSame([1560000, false], $lines['Singapore 12']);
     }
 
+    public function testTheUpdatePreviewShowsACycleSoldWithNoClouduxePrice(): void
+    {
+        $this->build($this->selection(), new Catalog(CatalogFixtures::plans()));
+        // Singapore loses its yearly price; the product still sells yearly.
+        $cat = new Catalog(CatalogFixtures::plans(['vps-nvme-4-singapore' => CatalogFixtures::plan('vps-nvme-4-singapore', 'vps', 'VPS NVMe 4', 'singapore', [1 => 120000, 12 => null])]));
+        $prepared = $this->builder()->prepare($this->selection(), $cat);
+        $p = $prepared['products'][0];
+        $unpriced = array_values(array_filter($p['lines'], static fn (array $l): bool => !empty($l['unpriced'])));
+        $this->assertCount(1, $unpriced);
+        $this->assertSame(['vps-nvme-4-singapore', 12, null, 1560000], [$unpriced[0]['planId'], $unpriced[0]['months'], $unpriced[0]['cost'], $unpriced[0]['sell']]);
+        $this->assertStringContainsString('Singapore: no Clouduxe price for 12 months, which you sell', implode(' ', $p['warnings']));
+        $this->assertTrue(Builder::ready($prepared), 'a warning, never a block on an unrelated update');
+        $html = \Clouduxe\BillingModules\WhmcsCatalog\View::linesTable($p['lines'], $prepared['context']);
+        $this->assertStringContainsString('No Clouduxe price', $html);
+        $this->assertStringContainsString('excluding tax', $html);
+    }
+
     public function testANewRegionIsRefusedWhileTheProductSellsInAnotherCurrency(): void
     {
         $cat = new Catalog(CatalogFixtures::plans());

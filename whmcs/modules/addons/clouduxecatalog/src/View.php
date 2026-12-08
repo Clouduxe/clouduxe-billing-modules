@@ -276,7 +276,7 @@ final class View
             $b .= '<option value="' . $v . '"' . ($round === $v ? ' selected' : '') . '>' . $label . '</option>';
         }
         $b .= '</select>' . (Money::unit($costCurrency) === 1 ? '<span class="help-block">' . $e($costCurrency) . ' has no decimals, so rounding changes nothing.</span>' : '') . '</div>';
-        $b .= '<h5>Typed prices</h5><p class="text-muted">Used with "Type my prices" only, in the WHMCS currency chosen above. One price per cycle covers every region of the size. Your cost is shown for each region.</p>';
+        $b .= '<h5>Typed prices</h5><p class="text-muted">Used with "Type my prices" only, in the WHMCS currency chosen above. One price per cycle covers every region of the size. Your cost, excluding tax, is shown for each region.</p>';
         $b .= '<div class="table-responsive"><table class="table table-condensed"><thead><tr><th>Size</th>';
         foreach (\Clouduxe\BillingModules\Core\OrderSpec::CYCLES as $m) {
             $b .= '<th>' . $e(Quote::cycleName($m)) . '</th>';
@@ -292,7 +292,7 @@ final class View
                     }
                 }
                 $b .= '<td><input class="form-control input-sm" style="width:100px" name="cx_typed[' . $e($key) . '][' . $m . ']" value="' . $e($prefill->typed[$key][$m] ?? '') . '">'
-                    . ($hint === [] ? '' : '<small class="text-muted">Cost: ' . $e(implode(', ', $hint)) . '</small>') . '</td>';
+                    . ($hint === [] ? '' : '<small class="text-muted">Cost excluding tax: ' . $e(implode(', ', $hint)) . '</small>') . '</td>';
             }
             $b .= '</tr>';
         }
@@ -355,21 +355,25 @@ final class View
         return $h;
     }
 
-    /** @param list<array{planId: string, region: string, months: int, cost: int, costInSell: ?int, sell: int, marginBp: ?int, below: bool, kept: bool}> $lines */
+    /**
+     * A cost and margin table. A line whose cost is null is a cycle sold with no Clouduxe price: shown, margin unknown.
+     *
+     * @param list<array{planId: string, region: string, months: int, cost: ?int, costInSell: ?int, sell: int, marginBp: ?int, below: bool, kept: bool}> $lines
+     */
     public static function linesTable(array $lines, PriceContext $ctx): string
     {
         if ($lines === []) {
             return '';
         }
         $same = $ctx->sameCurrency();
-        $h = '<table class="table table-condensed table-striped"><thead><tr><th>Region</th><th>Cycle</th><th>Your cost (' . self::e($ctx->costCurrency) . ')</th>';
+        $h = '<table class="table table-condensed table-striped"><thead><tr><th>Region</th><th>Cycle</th><th>Your cost (' . self::e($ctx->costCurrency) . ', excluding tax)</th>';
         if (!$same) {
-            $h .= '<th>Cost in ' . self::e($ctx->sellCurrency) . ' (suggestion)</th>';
+            $h .= '<th>Cost in ' . self::e($ctx->sellCurrency) . ' (suggestion, excluding tax)</th>';
         }
-        $h .= '<th>Customers pay</th><th>Margin</th></tr></thead><tbody>';
+        $h .= '<th>Customers pay</th><th>Margin (on cost excluding tax)</th></tr></thead><tbody>';
         foreach ($lines as $l) {
             $h .= '<tr' . ($l['below'] ? ' class="danger"' : '') . '><td>' . self::e($l['region']) . (!empty($l['kept']) ? ' <span class="label label-default">kept</span>' : '') . '</td><td>' . self::e(Quote::cycleName($l['months'])) . '</td>';
-            $h .= '<td>' . self::e(Money::show($l['cost'], $ctx->costCurrency)) . '</td>';
+            $h .= '<td>' . ($l['cost'] === null ? '<span class="text-warning">No Clouduxe price</span>' : self::e(Money::show($l['cost'], $ctx->costCurrency))) . '</td>';
             if (!$same) {
                 $h .= '<td>' . ($l['costInSell'] === null ? 'n/a' : self::e(Money::show($l['costInSell'], $ctx->sellCurrency))) . '</td>';
             }
@@ -383,17 +387,25 @@ final class View
     public function sync(int $serverId, array $report, ?array $lastRun, string $productLinkBase): string
     {
         $s = Sync::summary($report);
-        $h = '<p class="text-muted">Today\'s Clouduxe cost against your live WHMCS prices, in every currency a product is on. Nothing here changes a price unless you tick products, preview, and confirm.</p>';
+        $h = '<p class="text-muted">Today\'s Clouduxe cost, excluding tax, against your live WHMCS prices, in every currency a product is on. Nothing here changes a price unless you tick products, preview, and confirm.</p>';
         $h .= '<p class="text-muted">If you switch on another currency for one of these products, set each region\'s extra in that currency too (the product\'s configurable options, Plan, pricing): a region\'s extra starts at 0.00 there, so without it every region sells at the product\'s own price.</p>';
         if ($lastRun !== null) {
+            // A daily check kept from an earlier version may lack the newer counts.
             $h .= '<p class="text-muted">Daily check of this server ' . self::e(gmdate('Y-m-d H:i', (int) ($lastRun['at'] ?? 0))) . ' UTC: '
-                . (!empty($lastRun['failed']) ? 'Clouduxe could not be read.' : (int) ($lastRun['below'] ?? 0) . ' below cost, ' . (int) ($lastRun['soldOut'] ?? 0) . ' with sold-out plans.') . '</p>';
+                . (!empty($lastRun['failed']) ? 'Clouduxe could not be read.' : (int) ($lastRun['below'] ?? 0) . ' below cost, ' . (int) ($lastRun['soldOut'] ?? 0) . ' with sold-out plans, '
+                . (int) ($lastRun['unpriced'] ?? 0) . ' with a cycle Clouduxe has no price for, ' . (int) ($lastRun['currencyMoved'] ?? 0) . ' whose Clouduxe price moved to another currency.') . '</p>';
         }
         if ($report === []) {
             return $h . '<div class="alert alert-info">No products have been made from this page yet for this server.</div>';
         }
         if ($s['below'] > 0) {
             $h .= '<div class="alert alert-danger">' . $s['below'] . ' product(s) now sell below your cost in at least one region or cycle.</div>';
+        }
+        if ($s['currencyMoved'] > 0) {
+            $h .= '<div class="alert alert-danger">' . $s['currencyMoved'] . ' product(s) were built in a currency Clouduxe no longer prices them in. Their markup cannot be applied again: rebuild them.</div>';
+        }
+        if ($s['unpriced'] > 0) {
+            $h .= '<div class="alert alert-warning">' . $s['unpriced'] . ' product(s) sell on a cycle Clouduxe has no price for, so its margin cannot be checked.</div>';
         }
         $b = '';
         foreach ($report as $e) {
@@ -416,14 +428,42 @@ final class View
             if ($e['costChanged']) {
                 $flags .= ' <span class="label label-info">Cost changed</span>';
             }
-            $b .= '<div class="panel panel-' . ($e['below'] ? 'danger' : 'default') . '"><div class="panel-heading"><label style="margin:0"><input type="checkbox" name="cx_products[]" value="' . (int) $e['productId'] . '"> '
+            if ($e['currencyMoved']) {
+                $flags .= ' <span class="label label-danger">Clouduxe price now in ' . self::e($e['currency']) . ', built in ' . self::e($e['builtCurrency']) . ': rebuild it</span>';
+            }
+            if ($e['unpriced'] !== []) {
+                $flags .= ' <span class="label label-warning">No Clouduxe price for a cycle you sell</span>';
+            }
+            if ($e['unmanaged'] !== []) {
+                $flags .= ' <span class="label label-default">Plan entries not managed by this addon</span>';
+            }
+            $b .= '<div class="panel panel-' . ($e['below'] || $e['currencyMoved'] ? 'danger' : 'default') . '"><div class="panel-heading"><label style="margin:0"><input type="checkbox" name="cx_products[]" value="' . (int) $e['productId'] . '"> '
                 . self::e($e['name']) . '</label> <a href="' . self::e($productLinkBase . (int) $e['productId']) . '">#' . (int) $e['productId'] . '</a>' . $flags . '</div>';
+            $notes = [];
+            if ($e['currencyMoved']) {
+                $notes[] = Sync::movedText($e['currency'], $e['builtCurrency']);
+            }
+            foreach ($e['unpriced'] as $u) {
+                $notes[] = $u['region'] . ', ' . strtolower(Quote::cycleName($u['months'])) . ': customers pay ' . Money::show($u['sell'], $u['currency']) . ', and Clouduxe has no price for this cycle, so its margin cannot be checked. Switch the cycle off on the product, or check the plan in the Clouduxe panel.';
+            }
+            foreach ($e['unmanaged'] as $u) {
+                $notes[] = $u['label'] . ' (' . $u['value'] . ') is in the Plan option but not managed by this addon: it is never repriced here. '
+                    . ($u['listed'] ? 'Its margin is checked below.' : 'Clouduxe does not list it as a plan, so its margin cannot be checked.');
+            }
+            if ($notes !== []) {
+                $b .= '<div class="panel-body"><ul style="margin-bottom:0">';
+                foreach ($notes as $n) {
+                    $b .= '<li>' . self::e($n) . '</li>';
+                }
+                $b .= '</ul></div>';
+            }
             if ($e['lines'] !== []) {
                 $converted = array_filter($e['lines'], static fn (array $l): bool => $l['currency'] !== $e['currency']) !== [];
-                $b .= '<table class="table table-condensed"><thead><tr><th>Region</th><th>Cycle</th><th>Cost now (' . self::e($e['currency']) . ')</th><th>Cost when made</th>'
-                    . ($converted ? '<th>Cost in the price\'s currency (estimate)</th>' : '') . '<th>Customers pay</th><th>Margin</th></tr></thead><tbody>';
+                $b .= '<table class="table table-condensed"><thead><tr><th>Region</th><th>Cycle</th><th>Cost now (' . self::e($e['currency']) . ', excluding tax)</th><th>Cost when made</th>'
+                    . ($converted ? '<th>Cost in the price\'s currency (estimate, excluding tax)</th>' : '') . '<th>Customers pay</th><th>Margin (on cost excluding tax)</th></tr></thead><tbody>';
                 foreach ($e['lines'] as $l) {
-                    $b .= '<tr' . ($l['below'] ? ' class="danger"' : '') . '><td>' . self::e($l['region']) . ($l['soldOut'] ? ' <span class="label label-warning">Sold out</span>' : '') . ($l['subHidden'] ? ' <span class="label label-default">Hidden</span>' : '') . '</td>';
+                    $b .= '<tr' . ($l['below'] ? ' class="danger"' : '') . '><td>' . self::e($l['region']) . ($l['soldOut'] ? ' <span class="label label-warning">Sold out</span>' : '') . ($l['subHidden'] ? ' <span class="label label-default">Hidden</span>' : '')
+                        . (!empty($l['unmanaged']) ? ' <span class="label label-default">Not managed by this addon</span>' : '') . '</td>';
                     $b .= '<td>' . self::e(Quote::cycleName($l['months'])) . '</td><td>' . self::e(Money::show($l['cost'], $e['currency'])) . '</td>';
                     $b .= '<td>' . ($l['costThen'] === null ? 'n/a' : self::e(Money::show($l['costThen'], $e['currency']))) . '</td>';
                     if ($converted) {
@@ -454,7 +494,10 @@ final class View
             }
             $any = true;
             $cur = $item['sellCurrency'];
-            $h .= '<table class="table table-condensed"><thead><tr><th>Region</th><th>Cycle</th><th>Cost now</th><th>Price now</th><th>New price</th><th>New margin</th></tr></thead><tbody>';
+            foreach ($item['notes'] ?? [] as $note) {
+                $h .= '<div class="alert alert-warning">' . self::e($note) . '</div>';
+            }
+            $h .= '<table class="table table-condensed"><thead><tr><th>Region</th><th>Cycle</th><th>Cost now (excluding tax)</th><th>Price now</th><th>New price</th><th>New margin (on cost excluding tax)</th></tr></thead><tbody>';
             foreach ($item['lines'] as $l) {
                 $h .= '<tr' . ($l['below'] ? ' class="danger"' : '') . '><td>' . self::e($l['region']) . '</td><td>' . self::e(Quote::cycleName($l['months'])) . '</td><td>' . self::e(Money::show($l['cost'], $cur)) . '</td>';
                 $h .= '<td>' . ($l['sellNow'] === null ? 'n/a' : self::e(Money::show($l['sellNow'], $cur))) . '</td><td><strong>' . self::e(Money::show($l['sell'], $cur)) . '</strong></td><td>' . self::e(Money::showPercent($l['marginBp'])) . '</td></tr>';

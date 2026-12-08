@@ -25,7 +25,13 @@ final class Sync
     /**
      * One entry per recorded product of this WHMCS server.
      *
-     * @return list<array{sizeKey: string, productId: int, name: string, exists: bool, hidden: bool, currency: string, sellCurrency: string, rule: ?PriceRule, lines: list<array>, below: bool, soldOut: bool, gone: bool, costChanged: bool, comparable: bool, currencies: list<string>}>
+     *  - currency is the currency Clouduxe prices the product's plans in today, builtCurrency the one recorded when it
+     *    was made; currencyMoved is true when they differ (the product cannot be repriced, only rebuilt);
+     *  - unpriced lists every cycle the product sells on that Clouduxe has no price for, never dropped;
+     *  - unmanaged lists entries of the product's "Plan" option that this addon did not add: never repriced here, and
+     *    in the below-cost check when Clouduxe still lists them (their lines carry unmanaged: true).
+     *
+     * @return list<array{sizeKey: string, productId: int, name: string, exists: bool, hidden: bool, currency: string, builtCurrency: string, currencyMoved: bool, sellCurrency: string, rule: ?PriceRule, lines: list<array>, unpriced: list<array>, unmanaged: list<array{value: string, label: string, listed: bool}>, below: bool, soldOut: bool, gone: bool, costChanged: bool, comparable: bool, currencies: list<string>}>
      */
     public function report(Catalog $catalog, int $serverId): array
     {
@@ -43,25 +49,39 @@ final class Sync
         return 'sync:' . $serverId;
     }
 
-    /** Counts for the cron's summary and the page's badges. @return array{products: int, below: int, soldOut: int, gone: int} */
+    /**
+     * Counts for the cron's summary and the page's badges, each the number of products with that flag.
+     *
+     * @return array{products: int, below: int, soldOut: int, gone: int, currencyMoved: int, unpriced: int}
+     */
     public static function summary(array $report): array
     {
-        $s = ['products' => count($report), 'below' => 0, 'soldOut' => 0, 'gone' => 0];
+        $s = ['products' => count($report), 'below' => 0, 'soldOut' => 0, 'gone' => 0, 'currencyMoved' => 0, 'unpriced' => 0];
         foreach ($report as $e) {
             $s['below'] += $e['below'] ? 1 : 0;
             $s['soldOut'] += $e['soldOut'] ? 1 : 0;
             $s['gone'] += $e['gone'] ? 1 : 0;
+            $s['currencyMoved'] += $e['currencyMoved'] ? 1 : 0;
+            $s['unpriced'] += $e['unpriced'] !== [] ? 1 : 0;
         }
         return $s;
     }
 
+    /** The words for a product whose Clouduxe price moved to another currency since it was made. */
+    public static function movedText(string $now, string $built): string
+    {
+        return 'The Clouduxe price is now in ' . $now . ', and this product was built in ' . $built . ', so its markup cannot be applied again. '
+            . 'Rebuild it: choose this size again on Setup and catalog and tick "Update prices on products that already exist", or set its prices by hand.';
+    }
+
     /**
      * What "Apply my markup again" would do for the ticked products: the new prices from today's costs and the
-     * product's recorded rule. A product priced by hand, in another currency, or with a plan Clouduxe no longer lists
-     * is skipped with the reason.
+     * product's recorded rule. A product priced by hand, in another currency, whose Clouduxe price moved to another
+     * currency, with a plan Clouduxe no longer lists, or with Plan entries this addon did not add is skipped with the
+     * reason. A cycle the product sells on that Clouduxe has no price for keeps its price, and the preview says so.
      *
      * @param list<int> $productIds
-     * @return list<array{productId: int, name: string, skip: ?string, lines: list<array>, base: array<int, int>, delta: array<string, array<int, int>>, currencyId: int, sellCurrency: string, cost: array}>
+     * @return list<array{productId: int, name: string, skip: ?string, notes: list<string>, lines: list<array>, base: array<int, int>, delta: array<string, array<int, int>>, currencyId: int, sellCurrency: string, cost: array}>
      */
     public function repricePreview(Catalog $catalog, int $serverId, array $productIds): array
     {
@@ -70,12 +90,18 @@ final class Sync
             if (!in_array($e['productId'], $productIds, true)) {
                 continue;
             }
-            $item = ['productId' => $e['productId'], 'sizeKey' => $e['sizeKey'], 'name' => $e['name'], 'skip' => null, 'lines' => [], 'base' => [], 'delta' => [], 'currencyId' => (int) $e['currencyId'], 'sellCurrency' => $e['sellCurrency'], 'cost' => []];
+            $item = ['productId' => $e['productId'], 'sizeKey' => $e['sizeKey'], 'name' => $e['name'], 'skip' => null, 'notes' => [], 'lines' => [], 'base' => [], 'delta' => [], 'currencyId' => (int) $e['currencyId'], 'sellCurrency' => $e['sellCurrency'], 'cost' => []];
             // Only the product's own currency is priced again; lines in other currencies are left as they are.
-            $own = array_values(array_filter($e['lines'], static fn (array $l): bool => $l['currencyId'] === (int) $e['currencyId']));
+            $mine = static fn (array $l): bool => $l['currencyId'] === (int) $e['currencyId'] && empty($l['unmanaged']);
+            $own = array_values(array_filter($e['lines'], $mine));
             $rule = $e['rule'];
             if (!$e['exists']) {
                 $item['skip'] = 'The product no longer exists in WHMCS.';
+            } elseif ($e['currencyMoved']) {
+                $item['skip'] = self::movedText($e['currency'], $e['builtCurrency']);
+            } elseif ($e['unmanaged'] !== []) {
+                $item['skip'] = 'Its Plan option has entries this addon did not add (' . implode(', ', array_map(static fn (array $u): string => $u['label'], $e['unmanaged']))
+                    . '), and a new product price would change what customers pay for them too. Choose this size again on Setup and catalog and tick "Update prices on products that already exist", or change its prices by hand.';
             } elseif ($rule === null || !$rule->computed()) {
                 $item['skip'] = 'Its prices were typed by hand, so there is no markup to apply. Change them on the product\'s Pricing tab.';
             } elseif ($e['currency'] !== $e['sellCurrency']) {
@@ -90,7 +116,9 @@ final class Sync
                     $costs[$planId] = $plan['cycles'];
                     $labels[$planId] = Catalog::regionLabel($plan['region']);
                 }
-                foreach ($own as $l) {
+                // Every cycle the product sells on, priced by Clouduxe or not: Quote leaves out (with a note) a cycle
+                // Clouduxe has no price for, so it keeps its price now.
+                foreach (array_merge($own, array_filter($e['unpriced'], $mine)) as $l) {
                     $cycles[$l['months']] = true;
                 }
                 $ctx = new PriceContext($e['currency'], $e['sellCurrency'], (int) $e['currencyId']);
@@ -98,6 +126,7 @@ final class Sync
                 if (!$quote->ok()) {
                     $item['skip'] = implode(' ', $quote->problems ?: ['Today\'s costs cannot be priced with this rule.']);
                 } else {
+                    $item['notes'] = array_map(static fn (string $n): string => $n . ' Its price there stays as it is.', $quote->notes);
                     $now = [];
                     foreach ($own as $l) {
                         $now[$l['planId']][$l['months']] = $l['sell'];
@@ -195,7 +224,8 @@ final class Sync
             }
             $subs = $this->planSubs($e['productId']);
             $hide = [];
-            $allOut = $e['plans'] !== [];
+            // A Plan entry this addon did not add may still be in stock: the whole product is never hidden then.
+            $allOut = $e['plans'] !== [] && $e['unmanaged'] === [];
             foreach ($e['plans'] as $planId => $plan) {
                 if ($plan['available']) {
                     $allOut = false;
@@ -249,8 +279,18 @@ final class Sync
                 $sellCode = strtoupper($c['code']);
             }
         }
-        $costCurrency = (string) ($row['currency'] ?? '');
-        $recorded = is_array($row['cost'] ?? null) ? $row['cost'] : [];
+        $planIds = array_values(array_map('strval', is_array($row['planIds'] ?? null) ? $row['planIds'] : []));
+        // The costs are read in the currency Clouduxe prices these plans in today, never assumed to be the one recorded
+        // when the product was made: a cost in INR read as USD would hide a price below cost.
+        $builtIn = strtoupper((string) ($row['currency'] ?? ''));
+        $today = null;
+        foreach ($planIds as $planId) {
+            $today ??= $catalog->plan($planId)['currency'] ?? null;
+        }
+        $costCurrency = $today ?? $builtIn;
+        $moved = $today !== null && $builtIn !== '' && $today !== $builtIn;
+        // The costs recorded at creation are in the old currency: never compared with today's.
+        $recorded = !$moved && is_array($row['cost'] ?? null) ? $row['cost'] : [];
         // Every WHMCS currency the product is on today: the one it was made in, and any the host switched on since.
         $priced = [];
         foreach ($product === null ? [] : $currencies as $c) {
@@ -266,11 +306,15 @@ final class Sync
             'exists' => $product !== null,
             'hidden' => (bool) ($product['hidden'] ?? false),
             'currency' => $costCurrency,
+            'builtCurrency' => $builtIn,
+            'currencyMoved' => $moved,
             'sellCurrency' => $sellCode,
             'currencyId' => $currencyId,
             'rule' => PriceRule::fromArray($row['rule'] ?? null),
             'plans' => [],
             'lines' => [],
+            'unpriced' => [],
+            'unmanaged' => [],
             'below' => false,
             'soldOut' => false,
             'gone' => false,
@@ -279,8 +323,8 @@ final class Sync
             'currencies' => array_map(static fn (array $x): string => $x['ctx']->sellCurrency, $priced),
         ];
         $subs = $product === null ? [] : $this->planSubs($pid);
-        foreach ((is_array($row['planIds'] ?? null) ? $row['planIds'] : []) as $planId) {
-            $plan = $catalog->plan((string) $planId);
+        foreach ($planIds as $planId) {
+            $plan = $catalog->plan($planId);
             if ($plan === null) {
                 $e['gone'] = true;
                 continue;
@@ -289,43 +333,72 @@ final class Sync
             if (!$plan['available']) {
                 $e['soldOut'] = true;
             }
-            foreach ($priced as $x) {
-                $ctx = $x['ctx'];
-                $delta = isset($subs[$plan['id']]) ? $this->store->subOptionPricing($subs[$plan['id']]['id'], $ctx->sellCurrencyId) : [];
-                foreach ($x['base'] as $months => $price) {
-                    $sell = $price === null ? null : Money::fromStored($price, $ctx->sellCurrency);
-                    $cost = $plan['cycles'][$months] ?? null;
-                    if ($sell === null || $cost === null) {
-                        continue;
-                    }
-                    $sell += Money::fromStored($delta[$months] ?? '0', $ctx->sellCurrency) ?? 0;
-                    $inSell = $ctx->costInSellCurrency($cost);
-                    $then = $recorded[$plan['id']][$months] ?? null;
-                    $line = [
-                        'planId' => $plan['id'],
-                        'region' => Catalog::regionLabel($plan['region']),
-                        'months' => (int) $months,
-                        'currencyId' => $ctx->sellCurrencyId,
-                        'currency' => $ctx->sellCurrency,
-                        'cost' => $cost,
-                        'costThen' => is_int($then) ? $then : null,
-                        'costInSell' => $inSell,
-                        'sell' => $sell,
-                        'marginBp' => $inSell === null ? null : Money::marginBasisPoints($sell, $inSell),
-                        'below' => $inSell !== null && $sell < $inSell,
-                        'soldOut' => !$plan['available'],
-                        'subHidden' => (bool) ($subs[$plan['id']]['hidden'] ?? false),
-                    ];
-                    $e['below'] = $e['below'] || $line['below'];
-                    $e['costChanged'] = $e['costChanged'] || ($line['costThen'] !== null && $line['costThen'] !== $cost);
-                    $e['lines'][] = $line;
-                }
+            $this->lines($e, $plan, $priced, $subs, $recorded, false);
+        }
+        // Entries of the Plan option this addon never added (a host's own): reported, never repriced, and checked
+        // against their cost when Clouduxe still lists them.
+        foreach ($subs as $value => $sub) {
+            if (in_array((string) $value, $planIds, true)) {
+                continue;
+            }
+            $plan = $catalog->plan((string) $value);
+            $e['unmanaged'][] = ['value' => (string) $value, 'label' => $sub['label'], 'listed' => $plan !== null];
+            if ($plan !== null) {
+                $this->lines($e, $plan, $priced, $subs, [], true);
             }
         }
         return $e;
     }
 
-    /** @return array<string, array{id: int, hidden: bool}> plan id => its entry in the product's "Plan" option */
+    /**
+     * The lines of one plan in every currency the product is on: what customers pay for that region (the product's
+     * price plus the region's extra) against today's cost. A cycle sold with no Clouduxe price goes in 'unpriced'.
+     */
+    private function lines(array &$e, array $plan, array $priced, array $subs, array $recorded, bool $unmanaged): void
+    {
+        foreach ($priced as $x) {
+            $ctx = $x['ctx'];
+            $delta = isset($subs[$plan['id']]) ? $this->store->subOptionPricing($subs[$plan['id']]['id'], $ctx->sellCurrencyId) : [];
+            foreach ($x['base'] as $months => $price) {
+                $sell = $price === null ? null : Money::fromStored($price, $ctx->sellCurrency);
+                if ($sell === null) {
+                    continue;
+                }
+                $sell += Money::fromStored($delta[$months] ?? '0', $ctx->sellCurrency) ?? 0;
+                $cost = $plan['cycles'][$months] ?? null;
+                $where = [
+                    'planId' => $plan['id'],
+                    'region' => $unmanaged ? ($subs[$plan['id']]['label'] ?? $plan['id']) : Catalog::regionLabel($plan['region']),
+                    'months' => (int) $months,
+                    'currencyId' => $ctx->sellCurrencyId,
+                    'currency' => $ctx->sellCurrency,
+                    'sell' => $sell,
+                    'unmanaged' => $unmanaged,
+                ];
+                if ($cost === null) {
+                    // Sold on this cycle, but Clouduxe has no price for it: shown, never dropped.
+                    $e['unpriced'][] = $where;
+                    continue;
+                }
+                $inSell = $ctx->costInSellCurrency($cost);
+                $then = $recorded[$plan['id']][$months] ?? null;
+                $line = $where + [
+                    'cost' => $cost,
+                    'costThen' => is_int($then) ? $then : null,
+                    'costInSell' => $inSell,
+                    'marginBp' => $inSell === null ? null : Money::marginBasisPoints($sell, $inSell),
+                    'below' => $inSell !== null && $sell < $inSell,
+                    'soldOut' => !$plan['available'],
+                    'subHidden' => (bool) ($subs[$plan['id']]['hidden'] ?? false),
+                ];
+                $e['below'] = $e['below'] || $line['below'];
+                $e['costChanged'] = $e['costChanged'] || ($line['costThen'] !== null && $line['costThen'] !== $cost);
+                $e['lines'][] = $line;
+            }
+        }
+    }
+
+    /** @return array<string, array{id: int, label: string, hidden: bool}> plan id => its entry in the product's "Plan" option */
     private function planSubs(int $productId): array
     {
         $gid = $this->store->configGroup($productId);
@@ -335,7 +408,7 @@ final class Sync
         }
         $out = [];
         foreach ($this->store->subOptions($option) as $sub) {
-            $out[$sub['value']] = ['id' => $sub['id'], 'hidden' => $sub['hidden']];
+            $out[$sub['value']] = ['id' => $sub['id'], 'label' => $sub['label'], 'hidden' => $sub['hidden']];
         }
         return $out;
     }

@@ -17,6 +17,7 @@ use WHMCS\Database\Capsule;
  *    with its plan ids, the cost when it was made and the pricing rule;
  *  - mod_clouduxe_cache: short-lived copies of what the Clouduxe API answered.
  * Both are kept when the addon is deactivated, so turning it off and on again never loses which products it made.
+ * Both are made InnoDB; nonTransactionalTables() tells whether every table a transaction writes can roll back.
  */
 final class WhmcsCatalogStore implements Store
 {
@@ -31,10 +32,19 @@ final class WhmcsCatalogStore implements Store
     /** WHMCS's value for a cycle that is not offered. */
     public const OFF = '-1.00';
 
+    /** The tables written inside transaction(): their writes are undone on a failure only on InnoDB. */
+    public const TRANSACTION_TABLES = ['tblproducts', 'tblpricing', 'tblproductconfiggroups', 'tblproductconfiglinks', 'tblproductconfigoptions',
+        'tblproductconfigoptionssub', 'tblcustomfields', self::CATALOG, self::CACHE];
+
     private static bool $ready = false;
 
     /** @var array<string, list<string>> */
     private array $columns = [];
+
+    private bool $enginesRead = false;
+
+    /** @var list<string>|null */
+    private ?array $nonTransactional = null;
 
     public static function ensureTables(): void
     {
@@ -42,8 +52,10 @@ final class WhmcsCatalogStore implements Store
             return;
         }
         $schema = Capsule::schema();
+        // Both tables are InnoDB whatever the server's default engine, so a transaction's writes to them roll back.
         if (!$schema->hasTable(self::CATALOG)) {
             $schema->create(self::CATALOG, static function ($table): void {
+                $table->engine = 'InnoDB';
                 $table->increments('id');
                 $table->unsignedInteger('server_id')->default(0);
                 $table->string('size_key', 100);
@@ -62,6 +74,7 @@ final class WhmcsCatalogStore implements Store
         }
         if (!$schema->hasTable(self::CACHE)) {
             $schema->create(self::CACHE, static function ($table): void {
+                $table->engine = 'InnoDB';
                 $table->string('name', 150)->primary();
                 $table->mediumText('value');
                 $table->unsignedInteger('expires_at');
@@ -437,6 +450,39 @@ final class WhmcsCatalogStore implements Store
     public function transaction(\Closure $work): mixed
     {
         return Capsule::connection()->transaction($work);
+    }
+
+    public function nonTransactionalTables(): ?array
+    {
+        if ($this->enginesRead) {
+            return $this->nonTransactional;
+        }
+        $this->enginesRead = true;
+        try {
+            $engines = [];
+            $rows = Capsule::table('information_schema.TABLES')
+                ->where('TABLE_SCHEMA', Capsule::connection()->getDatabaseName())
+                ->whereIn('TABLE_NAME', self::TRANSACTION_TABLES)
+                ->get(['TABLE_NAME', 'ENGINE']);
+            foreach ($rows as $r) {
+                $r = array_change_key_case((array) $r, CASE_UPPER);
+                $engines[strtolower((string) ($r['TABLE_NAME'] ?? ''))] = (string) ($r['ENGINE'] ?? '');
+            }
+            if (!isset($engines['tblproducts'], $engines['tblpricing'])) {
+                // WHMCS's own tables not found: the engines were not really read.
+                return $this->nonTransactional = null;
+            }
+            $out = [];
+            foreach (self::TRANSACTION_TABLES as $t) {
+                // A table not made yet (the module's own, before activation) is left out.
+                if (isset($engines[$t]) && strcasecmp($engines[$t], 'InnoDB') !== 0) {
+                    $out[] = $t;
+                }
+            }
+            return $this->nonTransactional = $out;
+        } catch (\Throwable $e) {
+            return $this->nonTransactional = null;
+        }
     }
 
     // ---------------------------------------------------------------------------------------------------------------

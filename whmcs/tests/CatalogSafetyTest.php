@@ -428,6 +428,18 @@ final class CatalogSafetyTest extends TestCase
         $this->assertSame($row['cost'], $this->store->mapping(1, 'vps-nvme-4')['cost']);
         $this->assertSame(0, $this->store->mapping(1, 'vps-nvme-4')['claimedAt'], 'the row is free again');
         $this->assertTrue($this->store->orderable($pid), 'still on sale at its old prices');
+
+        // On tables that cannot roll back, the same failure never claims nothing changed.
+        $this->store->nonTransactional = ['tblpricing'];
+        $this->store->calls = [];
+        $run = $this->build($this->selection(['cx_markup' => '25', 'cx_update_prices' => '1']), $cat);
+        $this->assertStringNotContainsString('Nothing was changed', $run['messages'][0]['text']);
+        $this->assertStringContainsString('cannot undo a write that stops part way', $run['messages'][0]['text']);
+        $this->assertStringContainsString('Open Sync to check it', $run['messages'][0]['text']);
+        $this->store->nonTransactional = null;
+        $this->store->calls = [];
+        $run = $this->build($this->selection(['cx_markup' => '25', 'cx_update_prices' => '1']), $cat);
+        $this->assertStringNotContainsString('Nothing was changed', $run['messages'][0]['text'], 'engines unknown: not taken as safe');
     }
 
     public function testANewRegionIsNeverAddedWithoutItsPrice(): void

@@ -131,7 +131,11 @@ final class Builder
         $groupsRefused = null;
         if (in_array(self::NEW, array_column($prepared['products'], 'mode'), true)) {
             // Both groups are found or made once, before any size is claimed, each under its own claim row.
-            $groupsRefused = $this->resolveGroups($prepared, $now, $resolved);
+            try {
+                $groupsRefused = $this->resolveGroups($prepared, $now, $resolved);
+            } catch (\Throwable $e) {
+                $groupsRefused = 'the product group or server group could not be looked up (' . get_class($e) . '). Reload this page and run Create again; nothing is made twice.';
+            }
         }
         foreach ($prepared['products'] as $p) {
             if ($p['mode'] === self::NEW && $groupsRefused !== null) {
@@ -146,9 +150,23 @@ final class Builder
                 };
             } catch (PricingError $e) {
                 $messages[] = ['level' => 'danger', 'text' => $p['name'] . ': ' . $e->getMessage()];
+            } catch (\Throwable $e) {
+                // One product's failure never hides what was done for the others: each keeps its own message.
+                $messages[] = ['level' => 'danger', 'text' => $p['name'] . ' stopped with an unexpected error (' . get_class($e) . '). '
+                    . ($p['mode'] === self::NEW ? 'It may have been made in part, still hidden and not for sale. ' : 'Some of its changes may have been saved. ')
+                    . 'Open Sync to check it, then run Create again: it never makes a second product.'];
             }
         }
         return $messages;
+    }
+
+    /** What a failed write says when the WHMCS tables cannot undo it (see Store::nonTransactionalTables()). */
+    public const PARTIAL = 'Your WHMCS tables cannot undo a write that stops part way, so some of its prices may have been saved and others not. Open Sync to check it';
+
+    /** Whether a failed transaction() leaves nothing behind on this install. */
+    private function atomic(): bool
+    {
+        return $this->store->nonTransactionalTables() === [];
     }
 
     /**
@@ -791,7 +809,7 @@ final class Builder
             $opened = true;
             $this->store->saveMapping($this->serverId, $p['sizeKey'], $this->record($p, $prepared, $pid, $now) + ['complete' => true]);
         } catch (\Throwable $e) {
-            return self::halfDone($pid, $p, $e, $opened);
+            return self::halfDone($pid, $p, $e, $opened, $opened && !$this->atomic());
         } finally {
             $this->store->unlock($this->serverId, $p['sizeKey'], $now);
         }
@@ -817,11 +835,15 @@ final class Builder
         return $work();
     }
 
-    /** @param bool $opened whether the product was already opened for orders when it stopped */
-    private static function halfDone(int $pid, array $p, \Throwable $e, bool $opened = false): array
+    /**
+     * @param bool $opened  whether the product was already opened for orders when it stopped
+     * @param bool $partial whether its price writes may have landed in part (the tables cannot undo a write)
+     */
+    private static function halfDone(int $pid, array $p, \Throwable $e, bool $opened = false, bool $partial = false): array
     {
         if ($opened) {
-            return ['level' => 'danger', 'text' => 'Product #' . $pid . ' (' . $p['name'] . ') is open for orders, but finishing its setup stopped: ' . self::why($e) . '. Run Create again to finish it: it will not make a second product.'];
+            return ['level' => 'danger', 'text' => 'Product #' . $pid . ' (' . $p['name'] . ') is open for orders, but finishing its setup stopped: ' . self::why($e) . '. '
+                . ($partial ? self::PARTIAL . '. ' : '') . 'Run Create again to finish it: it will not make a second product.'];
         }
         return ['level' => 'danger', 'text' => 'Product #' . $pid . ' (' . $p['name'] . ') was made, but setting it up stopped: ' . self::why($e) . '. It cannot be ordered: it stays hidden and not for sale. Run Create again to finish it: it will not make a second product.'];
     }
@@ -862,7 +884,8 @@ final class Builder
                 return $added;
             });
         } catch (\Throwable $e) {
-            return ['level' => 'danger', 'text' => $p['name'] . ' (product #' . $pid . ') was not updated: ' . self::why($e) . '. Nothing was changed on it; run Create again.'];
+            return ['level' => 'danger', 'text' => $p['name'] . ' (product #' . $pid . ') was not updated: ' . self::why($e) . '. '
+                . ($this->atomic() ? 'Nothing was changed on it; run Create again.' : self::PARTIAL . ', then run Create again.')];
         } finally {
             $this->store->unlock($this->serverId, $p['sizeKey'], $now);
         }

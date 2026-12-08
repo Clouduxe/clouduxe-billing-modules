@@ -167,4 +167,13 @@ interface Store
      * @return T
      */
     public function transaction(\Closure $work): mixed;
+
+    /**
+     * The tables transaction() writes (WHMCS's product, pricing, configurable option and custom field tables, and the
+     * module's own) whose engine cannot undo a write: every one that is not InnoDB. Empty when transaction() holds its
+     * promise; null when the engines could not be read, which callers treat as not holding it.
+     *
+     * @return list<string>|null
+     */
+    public function nonTransactionalTables(): ?array;
 }

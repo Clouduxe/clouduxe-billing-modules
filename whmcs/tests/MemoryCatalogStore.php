@@ -47,8 +47,12 @@ final class MemoryCatalogStore implements Store
     public int $now = 1_800_000_000;
     /** @var array<string, int> method => the call number that throws */
     public array $failAt = [];
+    /** @var array<string, \Throwable> method => what its failAt call throws (a RuntimeException when not given) */
+    public array $failWith = [];
     /** @var array<string, int> method => calls so far */
     public array $calls = [];
+    /** @var list<string>|null what nonTransactionalTables() answers: [] for InnoDB everywhere */
+    public ?array $nonTransactional = [];
 
     private const CYCLES = [1, 3, 6, 12, 24, 36];
 
@@ -62,7 +66,7 @@ final class MemoryCatalogStore implements Store
             $this->writes[] = $method . ($first === null ? '' : ':' . (is_scalar($first) ? (string) $first : json_encode($first)));
         }
         if (($this->failAt[$method] ?? 0) === $this->calls[$method]) {
-            throw new \RuntimeException('Simulated WHMCS failure in ' . $method);
+            throw $this->failWith[$method] ?? new \RuntimeException('Simulated WHMCS failure in ' . $method);
         }
     }
 
@@ -388,6 +392,12 @@ final class MemoryCatalogStore implements Store
             $this->rollbacks++;
             throw $e;
         }
+    }
+
+    public function nonTransactionalTables(): ?array
+    {
+        $this->hit(__FUNCTION__);
+        return $this->nonTransactional;
     }
 
     /** As WhmcsCatalogStore writes tblpricing: every cycle, a new row's setup fees 0.00, an existing row's kept. */

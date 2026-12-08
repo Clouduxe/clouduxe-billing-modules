@@ -10,8 +10,23 @@ namespace Clouduxe\BillingModules\WhmcsCatalog;
  */
 final class View
 {
-    public function __construct(private readonly string $moduleLink, private readonly string $formToken, private readonly string $whmcsToken = '')
+    /** @param string $notice plain text shown on every page, under the tabs (such as engineWarning()) */
+    public function __construct(private readonly string $moduleLink, private readonly string $formToken, private readonly string $whmcsToken = '', private readonly string $notice = '')
     {
+    }
+
+    /**
+     * The warning for an install whose tables cannot undo a write that stops part way, or '' when they all can.
+     *
+     * @param list<string>|null $tables Store::nonTransactionalTables(): null when the engines could not be read
+     */
+    public static function engineWarning(?array $tables): string
+    {
+        if ($tables === []) {
+            return '';
+        }
+        $which = $tables === null ? 'The storage engine of your WHMCS tables could not be read' : 'These WHMCS tables do not use InnoDB: ' . implode(', ', $tables);
+        return $which . '. A price change that fails part way cannot be undone, so it may be saved in part: after any error, open Sync and check the product\'s prices. Converting these tables to InnoDB makes every change all or nothing.';
     }
 
     public static function e(mixed $v): string
@@ -71,6 +86,9 @@ final class View
             $h .= '<li' . ($active === $action ? ' class="active"' : '') . '><a href="' . self::e($this->link($action, ['server' => $serverId])) . '">' . self::e($label) . '</a></li>';
         }
         $h .= '</ul>';
+        if ($this->notice !== '') {
+            $h .= '<div class="alert alert-warning">' . self::e($this->notice) . '</div>';
+        }
         if (count($servers) > 1) {
             // The switch keeps the query of WHMCS's own link to this page (module=...), whatever the folder is named.
             $path = (string) (parse_url($this->moduleLink, PHP_URL_PATH) ?: 'addonmodules.php');

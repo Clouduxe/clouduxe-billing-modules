@@ -45,7 +45,9 @@ function clouduxecatalog_activate(): array
     } catch (\Throwable $e) {
         return ['status' => 'error', 'description' => 'The Clouduxe tables could not be made (' . get_class($e) . '). Check that the WHMCS database user may create tables.'];
     }
-    return ['status' => 'success', 'description' => 'Clouduxe is ready. Open Addons, then Clouduxe.'];
+    // Each product's price changes are written in one transaction: say so plainly when the tables cannot roll back.
+    $warning = View::engineWarning((new WhmcsCatalogStore())->nonTransactionalTables());
+    return ['status' => 'success', 'description' => 'Clouduxe is ready. Open Addons, then Clouduxe.' . ($warning === '' ? '' : ' ' . $warning)];
 }
 
 /** Deactivating keeps the module's tables, so turning it on again still knows which products it made. */
@@ -103,6 +105,9 @@ function clouduxecatalog_output(array $vars): void
     try {
         echo $page->handle((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET'), $_GET, $_POST);
     } catch (\Throwable $e) {
-        echo '<div class="alert alert-danger">The Clouduxe page stopped with an unexpected error (' . View::e(get_class($e)) . '). Nothing more was changed. Reload the page; if it repeats, check the WHMCS activity log.</div>';
+        if (function_exists('logActivity')) {
+            \logActivity('Clouduxe admin page: stopped with an unexpected error (' . get_class($e) . ').');
+        }
+        echo '<div class="alert alert-danger">The Clouduxe page stopped with an unexpected error (' . View::e(get_class($e)) . '). Anything saved before it stopped is kept: open Sync to check your products before you try again. If it repeats, check the WHMCS activity log.</div>';
     }
 }

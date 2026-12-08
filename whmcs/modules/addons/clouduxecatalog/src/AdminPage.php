@@ -45,7 +45,7 @@ final class AdminPage
 
     public function handle(string $method, array $get, array $post): string
     {
-        $view = new View($this->moduleLink, FormToken::make($this->formSecret, $this->sessionId, $this->formScope()), $this->whmcsToken);
+        $view = new View($this->moduleLink, FormToken::make($this->formSecret, $this->sessionId, $this->formScope()), $this->whmcsToken, View::engineWarning($this->store->nonTransactionalTables()));
         $servers = $this->store->servers();
         if ($servers === []) {
             return $view->page('', View::noServer(), [], 0);
@@ -85,6 +85,11 @@ final class AdminPage
             return $view->page($action === 'sync' ? 'sync' : '', View::messages([['level' => 'danger', 'text' => $e->getMessage()]]), $servers, $server['id']);
         } catch (PricingError $e) {
             return $view->page('', View::messages([['level' => 'warning', 'text' => $e->getMessage()]]), $servers, $server['id']);
+        } catch (\Throwable $e) {
+            // Never "nothing was changed": a write before the error may have been saved.
+            $text = 'The Clouduxe page stopped with an unexpected error (' . get_class($e) . '). Anything saved before it stopped is kept: open Sync to check your products before you try again.';
+            $this->log('Clouduxe admin page: ' . $text);
+            return $view->page($action === 'sync' ? 'sync' : '', View::messages([['level' => 'danger', 'text' => $text]]), $servers, $server['id']);
         }
     }
 

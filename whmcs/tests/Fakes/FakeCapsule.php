@@ -68,6 +68,9 @@ namespace Clouduxe\BillingModules\Whmcs\Tests\Fakes {
         public array $nextId = [];
         /** @var \Closure(string, array): array|null */
         public ?\Closure $api = null;
+        /** @var array<string, string> table => the engine its create asked for */
+        public array $engines = [];
+        public string $databaseName = 'whmcs';
 
         public function table(string $name, array $columns, array $defaults = []): void
         {
@@ -93,6 +96,11 @@ namespace Clouduxe\BillingModules\Whmcs\Tests\Fakes {
     {
         public function __construct(private readonly FakeDb $db)
         {
+        }
+
+        public function getDatabaseName(): string
+        {
+            return $this->db->databaseName;
         }
 
         public function transaction(\Closure $work): mixed
@@ -357,6 +365,7 @@ namespace Clouduxe\BillingModules\Whmcs\Tests\Fakes {
             }
             $this->db->table($name, $columns, $defaults);
             $this->db->unique[$name] = $bp->unique;
+            $this->db->engines[$name] = $bp->engine;
         }
 
         /** @return list<string> */
@@ -368,6 +377,8 @@ namespace Clouduxe\BillingModules\Whmcs\Tests\Fakes {
 
     final class FakeBlueprint
     {
+        /** Laravel's $table->engine: the storage engine asked for, '' for the server's default. */
+        public string $engine = '';
         /** @var list<FakeColumn> */
         public array $columns = [];
         /** @var list<list<string>> */

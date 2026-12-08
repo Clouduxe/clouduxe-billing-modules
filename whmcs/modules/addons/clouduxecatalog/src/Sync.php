@@ -165,7 +165,8 @@ final class Sync
                 $this->store->transaction(fn () => $this->writeReprice($item, $serverId, $now));
             } catch (\Throwable $e) {
                 $why = $e instanceof PricingError ? rtrim($e->getMessage(), '.') : 'WHMCS refused a change (' . get_class($e) . ')';
-                $messages[] = ['level' => 'danger', 'text' => 'New prices for ' . $item['name'] . ' (#' . $item['productId'] . ') were not saved: ' . $why . '. Its prices are as they were; try again.'];
+                $tail = $this->store->nonTransactionalTables() === [] ? 'Its prices are as they were; try again.' : Builder::PARTIAL . ' below, then try again.';
+                $messages[] = ['level' => 'danger', 'text' => 'New prices for ' . $item['name'] . ' (#' . $item['productId'] . ') were not saved: ' . $why . '. ' . $tail];
                 continue;
             }
             $messages[] = ['level' => 'success', 'text' => 'New prices saved for ' . $item['name'] . ' (#' . $item['productId'] . ').'];
@@ -248,11 +249,17 @@ final class Sync
     {
         $messages = [];
         foreach ($preview as $item) {
-            foreach (array_keys($item['hideSubs']) as $subId) {
-                $this->store->setSubOptionHidden($subId, true);
-            }
-            if ($item['hideProduct']) {
-                $this->store->setProductHidden($item['productId'], true);
+            try {
+                foreach (array_keys($item['hideSubs']) as $subId) {
+                    $this->store->setSubOptionHidden($subId, true);
+                }
+                if ($item['hideProduct']) {
+                    $this->store->setProductHidden($item['productId'], true);
+                }
+            } catch (\Throwable $e) {
+                // One product's failure never hides what was done for the others.
+                $messages[] = ['level' => 'danger', 'text' => $item['name'] . ' (#' . $item['productId'] . '): hiding stopped with an unexpected error (' . get_class($e) . '). Some of it may be hidden already; check it below.'];
+                continue;
             }
             $what = [];
             if ($item['hideSubs'] !== []) {

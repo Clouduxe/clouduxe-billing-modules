@@ -128,6 +128,49 @@ final class AdminPageTest extends TestCase
         $this->assertCount(1, $this->store->products, 'confirming twice never makes a second product');
     }
 
+    public function testADatabaseErrorOnOneProductKeepsEveryOtherProductsMessage(): void
+    {
+        $extra = [];
+        foreach ([8, 16, 32] as $n) {
+            $extra['vps-nvme-' . $n . '-mumbai'] = CatalogFixtures::plan('vps-nvme-' . $n . '-mumbai', 'vps', 'VPS NVMe ' . $n, 'mumbai', [1 => 50000 * $n, 12 => 550000 * $n]);
+        }
+        $this->api->answers['listPlans'] = CatalogFixtures::plans($extra);
+        $choices = ['cx_regions' => [
+            'vps-nvme-4' => ['vps-nvme-4-mumbai'], 'vps-nvme-2' => ['vps-nvme-2-mumbai'], 'vps-nvme-8' => ['vps-nvme-8-mumbai'],
+            'vps-nvme-16' => ['vps-nvme-16-mumbai'], 'vps-nvme-32' => ['vps-nvme-32-mumbai'],
+        ]] + $this->selection();
+        $page = $this->page();
+        $preview = $page->handle('POST', ['action' => 'preview'], ['cx_token' => $this->token()] + $choices);
+        $this->assertStringContainsString('Create these products', $preview);
+
+        // The database refuses the third product's first write, as a dropped connection would.
+        $this->store->failAt = ['claim' => 3];
+        $this->store->failWith = ['claim' => new \PDOException('SQLSTATE[HY000]: General error: 2006 MySQL server has gone away')];
+        $done = $page->handle('POST', ['action' => 'create'], ['cx_token' => $this->token(), 'cx_selection' => $this->hiddenValue($preview, 'cx_selection'), 'cx_fingerprint' => $this->hiddenValue($preview, 'cx_fingerprint')]);
+
+        $this->assertCount(4, $this->store->products, 'the products before and after the failure are made');
+        foreach (['VPS NVMe 4', 'VPS NVMe 2', 'VPS NVMe 16', 'VPS NVMe 32'] as $name) {
+            $this->assertStringContainsString('Created ' . $name . ' as product #', $done);
+        }
+        $this->assertStringContainsString('VPS NVMe 8 stopped with an unexpected error (PDOException)', $done);
+        $this->assertStringNotContainsString('SQLSTATE', $done, 'the database\'s own words are never shown');
+        $this->assertStringNotContainsString('Nothing more was changed', $done);
+        $this->assertStringNotContainsString('nothing was changed', strtolower($done));
+        $this->assertCount(5, $this->logged, 'every product\'s message is logged');
+        $this->assertStringContainsString('VPS NVMe 8 stopped', $this->logged[2]);
+    }
+
+    public function testEveryPageWarnsWhenTheTablesCannotRollBack(): void
+    {
+        $this->assertStringNotContainsString('InnoDB', $this->page()->handle('GET', [], []));
+        $this->store->nonTransactional = ['tblpricing', 'tblproductconfigoptionssub'];
+        $html = $this->page()->handle('GET', ['action' => 'sync'], []);
+        $this->assertStringContainsString('These WHMCS tables do not use InnoDB: tblpricing, tblproductconfigoptionssub', $html);
+        $this->assertStringContainsString('may be saved in part', $html);
+        $this->store->nonTransactional = null;
+        $this->assertStringContainsString('could not be read', $this->page()->handle('GET', [], []));
+    }
+
     public function testCreateRefusesWhenCostsChangedSinceThePreview(): void
     {
         $page = $this->page();

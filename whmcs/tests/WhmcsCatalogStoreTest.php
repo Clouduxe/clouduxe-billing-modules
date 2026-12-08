@@ -199,6 +199,28 @@ final class WhmcsCatalogStoreTest extends TestCase
         $this->assertSame('1300.00', $this->store->productPricing(9, 1)[1]);
     }
 
+    public function testTheModulesTablesAreInnoDbAndEveryOtherEngineIsReported(): void
+    {
+        WhmcsCatalogStore::ensureTables();
+        $this->assertSame('InnoDB', $this->db->engines[WhmcsCatalogStore::CATALOG]);
+        $this->assertSame('InnoDB', $this->db->engines[WhmcsCatalogStore::CACHE]);
+
+        $this->assertNull((new WhmcsCatalogStore())->nonTransactionalTables(), 'no engine could be read: never taken as safe');
+        $this->db->table('information_schema.TABLES', ['TABLE_SCHEMA', 'TABLE_NAME', 'ENGINE']);
+        $rows = [];
+        foreach (WhmcsCatalogStore::TRANSACTION_TABLES as $t) {
+            $rows[] = ['TABLE_SCHEMA' => 'whmcs', 'TABLE_NAME' => $t, 'ENGINE' => 'InnoDB'];
+        }
+        // Another database on the same server, with the same table names, never counts.
+        $rows[] = ['TABLE_SCHEMA' => 'other', 'TABLE_NAME' => 'tblpricing', 'ENGINE' => 'MyISAM'];
+        $this->db->rows['information_schema.TABLES'] = $rows;
+        $this->assertSame([], (new WhmcsCatalogStore())->nonTransactionalTables());
+
+        $this->db->rows['information_schema.TABLES'][1]['ENGINE'] = 'MyISAM';
+        $this->db->rows['information_schema.TABLES'][3]['ENGINE'] = 'innodb';
+        $this->assertSame(['tblpricing'], (new WhmcsCatalogStore())->nonTransactionalTables(), 'compared without case');
+    }
+
     public function testForgettingACachePrefixIsExact(): void
     {
         $this->store->cachePut('api:1:plans', 'a', 300);
